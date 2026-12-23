@@ -1,14 +1,50 @@
 """Verify a median refit and its standalone refit against the original captures."""
 
+from itertools import zip_longest
 import json
 from pathlib import Path
 import sys
 
 import numpy as np
 
+from capture_io import dataset_header, read_raw_blocks
+
 
 def read_report(capture):
     return json.loads((capture / "report.json").read_text(encoding="utf-8"))
+
+
+def check_copy(original, copy):
+    with original.open("rb") as source, copy.open("rb") as target:
+        while True:
+            block = source.read(65536)
+            if target.read(65536) != block:
+                raise ValueError(f"{copy} differs from {original}")
+            if not block:
+                return
+
+
+def check_median(median_csv, inputs, joints):
+    header = dataset_header(joints, ("q", "tau"))
+    blocks = [read_raw_blocks(path, header) for path in (median_csv, *inputs)]
+    checked = 0
+    for observed, *samples in zip_longest(*blocks):
+        if observed is None or any(rows is None or rows.shape != observed.shape
+                                   for rows in samples):
+            raise ValueError(
+                f"length mismatch in {median_csv} after {checked} rows")
+        context = f"{median_csv} after {checked} rows"
+        for rows in samples:
+            np.testing.assert_array_equal(observed[:, 0],
+                                          rows[:, 0],
+                                          err_msg=context)
+        expected = np.median([rows[:, 1:] for rows in samples], axis=0)
+        np.testing.assert_array_equal(observed[:, 1:],
+                                      expected,
+                                      err_msg=context)
+        checked += len(observed)
+    if checked < 3:
+        raise ValueError(f"too few samples in {median_csv}")
 
 
 def check(median_dir, refit_dir, captures):
@@ -33,24 +69,15 @@ def check(median_dir, refit_dir, captures):
         primary_files.append("holdout_dense.csv")
     for arm in arm_names:
         for filename in primary_files:
-            original = (primary_dir / arm / filename).read_bytes()
             for output in (median_dir, refit_dir):
-                path = output / arm / filename
-                if path.read_bytes() != original:
-                    raise ValueError(f"{path} differs from the primary capture")
+                check_copy(primary_dir / arm / filename,
+                           output / arm / filename)
+        joints = primary_report["robots"][arm]["joint_names"]
         for filename in ("train_baseline_raw.csv", "train_optimized_raw.csv"):
             median_csv = median_dir / arm / filename
-            refit_csv = refit_dir / arm / filename
-            inputs = [
-                np.loadtxt(capture / arm / filename, delimiter=",", skiprows=1)
-                for capture in captures
-            ]
-            observed = np.loadtxt(median_csv, delimiter=",", skiprows=1)
-            np.testing.assert_array_equal(observed,
-                                          np.median(inputs, axis=0),
-                                          err_msg=str(median_csv))
-            if refit_csv.read_bytes() != median_csv.read_bytes():
-                raise ValueError(f"{refit_csv} differs from the median capture")
+            inputs = [capture / arm / filename for capture in captures]
+            check_median(median_csv, inputs, joints)
+            check_copy(median_csv, refit_dir / arm / filename)
 
 
 if __name__ == "__main__":

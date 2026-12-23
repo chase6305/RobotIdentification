@@ -58,7 +58,7 @@ def _read_csv_block(stream):
                           max_rows=_MEDIAN_BLOCK_ROWS)
 
 
-def _raw_blocks(path, header):
+def read_raw_blocks(path, header):
     position = None
     rows_read = 0
     while True:
@@ -111,7 +111,7 @@ def write_median_raw(path, inputs, joints):
     header = dataset_header(joints, ("q", "tau"))
     row_format = ",".join([_CSV_FLOAT_FORMAT] * len(header)) + "\n"
     capture_blocks = [
-        _raw_blocks(capture_path, header) for capture_path in inputs
+        read_raw_blocks(capture_path, header) for capture_path in inputs
     ]
     rows_written = 0
     previous_time = -np.inf
