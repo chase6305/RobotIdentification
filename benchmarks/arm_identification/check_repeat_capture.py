@@ -33,15 +33,20 @@ def check_median(median_csv, inputs, joints):
                                    for rows in samples):
             raise ValueError(
                 f"length mismatch in {median_csv} after {checked} rows")
-        context = f"{median_csv} after {checked} rows"
-        for rows in samples:
-            np.testing.assert_array_equal(observed[:, 0],
-                                          rows[:, 0],
-                                          err_msg=context)
+
+        for path, rows in zip(inputs, samples):
+            if not np.array_equal(observed[:, 0], rows[:, 0]):
+                row = checked + np.argmax(observed[:, 0] != rows[:, 0]) + 1
+                raise ValueError(
+                    f"timestamp mismatch with {path} in {median_csv} at data row {row}"
+                )
         expected = np.median([rows[:, 1:] for rows in samples], axis=0)
-        np.testing.assert_array_equal(observed[:, 1:],
-                                      expected,
-                                      err_msg=context)
+        if not np.array_equal(observed[:, 1:], expected):
+            offset, channel = np.unravel_index(
+                np.argmax(observed[:, 1:] != expected), expected.shape)
+            raise ValueError(
+                f"incorrect median in {median_csv} at data row {checked + offset + 1}, {header[channel + 1]}"
+            )
         checked += len(observed)
     if checked < 3:
         raise ValueError(f"too few samples in {median_csv}")

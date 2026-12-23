@@ -31,7 +31,8 @@ class RepeatCaptureTest(unittest.TestCase):
         median = self.capture("median", 1.5, f"{t},3,4\n")
         check_median(median, [first, second], ["j"])
         wrong = self.capture("wrong", 1.5, f"{t},3,5\n")
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(
+                ValueError, f"incorrect median .*data row {t + 1}, tau/j"):
             check_median(wrong, [first, second], ["j"])
 
     def test_truncated_at_block_boundary(self):
@@ -45,7 +46,8 @@ class RepeatCaptureTest(unittest.TestCase):
         t = _MEDIAN_BLOCK_ROWS
         aligned = self.capture("aligned", 1, f"{t},1,0\n")
         shifted = self.capture("shifted", 1, f"{t + 1},1,0\n")
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(ValueError,
+                                    f"timestamp mismatch .*data row {t + 1}"):
             check_median(aligned, [aligned, aligned, shifted], ["j"])
 
     def test_extra_bytes_in_copy(self):
