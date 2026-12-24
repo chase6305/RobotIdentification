@@ -634,12 +634,19 @@ void ProcessRaw(
 }
 
 void ProcessTraining(const fs::path& directory, std::size_t size, std::string_view method, double delay_seconds) {
+    const auto process = [&](const std::string& split) {
+        const auto input = directory / ("train_" + split + "_raw.csv");
+        const auto output = directory / ("train_" + split + ".csv");
+        try {
+            ProcessRaw(input.c_str(), output.c_str(), size, method, delay_seconds);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(input.filename().string() + ": " + error.what());
+        }
+    };
     std::cout << "{\"baseline\":";
-    ProcessRaw((directory / "train_baseline_raw.csv").c_str(), (directory / "train_baseline.csv").c_str(), size, method,
-               delay_seconds);
+    process("baseline");
     std::cout << ",\"optimized\":";
-    ProcessRaw((directory / "train_optimized_raw.csv").c_str(), (directory / "train_optimized.csv").c_str(), size,
-               method, delay_seconds);
+    process("optimized");
     std::cout << "}\n";
 }
 

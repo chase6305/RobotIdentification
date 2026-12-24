@@ -115,11 +115,11 @@ def check_training_pair(executable):
                 "periodic-fourier-huber", "-1.5"
             ])
             expected[split] = json.loads(metrics)
-        paired = json.loads(
-            subprocess.check_output([
-                executable, "preprocess-training", directory, "2",
-                "periodic-fourier-huber", "-1.5"
-            ]))
+        command = [
+            executable, "preprocess-training", directory, "2",
+            "periodic-fourier-huber", "-1.5"
+        ]
+        paired = json.loads(subprocess.check_output(command))
         if paired != expected:
             raise ValueError("training pair changed preprocessing metrics")
         for split in expected:
@@ -127,6 +127,14 @@ def check_training_pair(executable):
             if actual.read_bytes() != (directory / f"{split}.csv").read_bytes():
                 raise ValueError(
                     f"training pair changed the {split} trajectory")
+
+        damaged = directory / "train_optimized_raw.csv"
+        with damaged.open("a", encoding="utf-8") as stream:
+            stream.write("invalid,0,0\n")
+        failure = subprocess.run(command, capture_output=True, text=True)
+        if failure.returncode != 1 or damaged.name not in failure.stderr:
+            raise ValueError(
+                "expected the malformed training file in the error")
 
 
 def check(executable):
