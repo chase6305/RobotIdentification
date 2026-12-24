@@ -127,6 +127,9 @@ jobs:
             --align-torque-ms 8.3 --output build/arms-delay-aligned
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque \
             --search-torque-delay-ms 20 --output build/arms-delay-searched
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --jobs 2 \
+            --search-torque-delay-ms 20 --output build/arms-delay-both
+          diff -qr build/arms-delay-searched build/arms-delay-both
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --robot openarm --jobs 2 \
             --search-torque-delay-ms 20 --output build/arms-delay-parallel
           diff -qr build/arms-delay-searched/openarm build/arms-delay-parallel/openarm

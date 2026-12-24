@@ -16,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include "forward_validation.h"
 #include "observable_parameters.h"
@@ -709,16 +710,11 @@ void EstimateTorqueDelay(const char* nominal_urdf,
     std::size_t evaluations = 0;
     const auto milliseconds = [&](double index) { return (index / kSearchSteps) * maximum_delay_ms; };
     const auto score = [&](double delay_ms, bool require_valid = true) {
-        ++evaluations;
         const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
-        // Each trajectory has its own IRLS workspace. Join before transferring
-        // either solution or advancing the deterministic delay search.
-        std::future<IdentificationResult> pending;
-        if (parallel) pending = std::async(std::launch::async, [&b, &options] { return Solve(b, options); });
         const auto fit_a = Solve(a, options);
-        const auto fit_b = parallel ? pending.get() : Solve(b, options);
+        const auto fit_b = Solve(b, options);
         if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count()) {
             if (require_valid) throw std::runtime_error("torque delay search lost identifiable directions");
             return std::numeric_limits<double>::infinity();
@@ -734,27 +730,44 @@ void EstimateTorqueDelay(const char* nominal_urdf,
     };
     std::array<double, 2 * kSearchSteps + 1> grid_losses;
     grid_losses.fill(std::numeric_limits<double>::quiet_NaN());
-    const auto score_grid_point = [&](int index) {
-        const double loss = score(milliseconds(index));
-        grid_losses[index + kSearchSteps] = loss;
-        return loss;
-    };
-    const double zero_loss = score_grid_point(0);
     int best_index = 0;
-    double best_loss = zero_loss;
-    const auto test = [&](int index) {
-        const double loss = score_grid_point(index);
-        if (loss < best_loss) {
-            best_loss = loss;
-            best_index = index;
+    double best_loss = std::numeric_limits<double>::infinity();
+    const auto search_grid = [&](const std::vector<int>& indices) {
+        // Each candidate owns both regressions and one distinct loss slot.
+        // Join before comparing in serial order to preserve ties and refinement.
+        const auto evaluate = [&](std::size_t first, std::size_t stride) {
+            for (std::size_t i = first; i < indices.size(); i += stride) {
+                const int index = indices[i];
+                grid_losses[index + kSearchSteps] = score(milliseconds(index));
+            }
+        };
+        if (parallel) {
+            auto pending = std::async(std::launch::async, evaluate, 1, 2);
+            evaluate(0, 2);
+            pending.get();
+        } else {
+            evaluate(0, 1);
+        }
+        evaluations += indices.size();
+        for (int index : indices) {
+            const double loss = grid_losses[index + kSearchSteps];
+            if (loss < best_loss) {
+                best_loss = loss;
+                best_index = index;
+            }
         }
     };
+    std::vector<int> coarse{0};
     for (int index = -kSearchSteps; index <= kSearchSteps; index += kCoarseStep)
-        if (index != 0) test(index);
+        if (index != 0) coarse.push_back(index);
+    search_grid(coarse);
+    const double zero_loss = grid_losses[kSearchSteps];
     const int lowest_index = std::max(-kSearchSteps, best_index - kCoarseStep + 1);
     const int highest_index = std::min(kSearchSteps, best_index + kCoarseStep - 1);
+    std::vector<int> fine;
     for (int index = lowest_index; index <= highest_index; ++index)
-        if (index % kCoarseStep != 0) test(index);
+        if (index % kCoarseStep != 0) fine.push_back(index);
+    search_grid(fine);
 
     constexpr double kMinimumRelativeImprovement = .02;
     const bool accepted = best_index != 0 && best_loss <= (1. - kMinimumRelativeImprovement) * zero_loss;
@@ -769,6 +782,7 @@ void EstimateTorqueDelay(const char* nominal_urdf,
             const double offset = .5 * (left_rise - right_rise) / curvature;
             const double refined_delay_ms = milliseconds(best_index + offset);
             if (refined_delay_ms != best_delay_ms) {
+                ++evaluations;
                 const double refined_loss = score(refined_delay_ms, /*require_valid=*/false);
                 if (refined_loss < best_loss) {
                     best_delay_ms = refined_delay_ms;

@@ -279,11 +279,7 @@ def select_torque_alignment(args, directory, metadata, *, parallel=False):
                    args.raw_harmonics, args.raw_estimator, search_delta,
                    *actuator_options)
         if parallel:
-            try:
-                return run_cpp(args.executable, *command, "--jobs", 2)
-            except NativeUsageError:
-                # Older standalone builds only accept the serial alignment command.
-                pass
+            command += ("--jobs", 2)
         return run_cpp(args.executable, *command)
     if args.align_torque_ms is not None:
         alignment = {"delay_ms": args.align_torque_ms}

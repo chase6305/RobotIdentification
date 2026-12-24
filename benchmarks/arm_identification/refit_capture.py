@@ -17,7 +17,8 @@ import numpy as np
 
 from arm_models import ARMS
 from capture_io import output_directory, read_motion, write_median_raw
-from run_experiment import (RAW_ESTIMATORS, add_torque_alignment_arguments,
+from run_experiment import (NativeUsageError, RAW_ESTIMATORS,
+                            add_torque_alignment_arguments,
                             configure_native_threads, differentiation_metrics,
                             export_arm_fit, fit_native_arm, preprocess_training,
                             print_summary, select_torque_alignment)
@@ -104,18 +105,15 @@ def stage_arm(source_report, arm_name, output, capture_dirs):
         read_motion(output_dir / filename, joints, max_rows=3)
 
 
-def fit_training(args, source_report, arm_name, output, primary,
-                 parallel_alignment):
+def fit_training(args, source_report, arm_name, output, primary, alignment):
     arm_report = dict(source_report["robots"][arm_name])
     output_dir = output / arm_name
     joints = arm_report["joint_names"]
-    arm_report.setdefault(
-        "torque_alignment",
-        {"delay_ms": source_report.get("align_torque_ms", 0.0)})
-    alignment = select_torque_alignment(args,
-                                        output_dir,
-                                        arm_report,
-                                        parallel=parallel_alignment)
+    if alignment is None:
+        arm_report.setdefault(
+            "torque_alignment",
+            {"delay_ms": source_report.get("align_torque_ms", 0.0)})
+        alignment = select_torque_alignment(args, output_dir, arm_report)
     arm_report["torque_alignment"] = alignment
     delay_ms = alignment["delay_ms"]
 
@@ -136,11 +134,24 @@ def fit_training(args, source_report, arm_name, output, primary,
 
 def refit_arms(args, source_report, arm_names, output, capture_dirs):
 
-    def fit(name):
-        # Spend the second job inside a single search only when no other arm runs.
-        parallel_alignment = args.jobs == 2 and len(arm_names) == 1
+    search = args.search_torque_delay_ms is not None
+
+    def stage(name, parallel):
+        stage_arm(source_report, name, output, capture_dirs)
+        if search and parallel:
+            try:
+                return select_torque_alignment(args,
+                                               output / name,
+                                               source_report["robots"][name],
+                                               parallel=True)
+            except NativeUsageError:
+                # Older executables can still search serially in each worker.
+                pass
+        return None
+
+    def fit(name, alignment):
         return fit_training(args, source_report, name, output, capture_dirs[0],
-                            parallel_alignment)
+                            alignment)
 
     def finish(name, result):
         arm_report, drive = result
@@ -151,21 +162,26 @@ def refit_arms(args, source_report, arm_names, output, capture_dirs):
     robots = {}
     if args.jobs == 1 or len(arm_names) == 1:
         for name in arm_names:
-            stage_arm(source_report, name, output, capture_dirs)
-            robots[name] = finish(name, fit(name))
+            alignment = stage(name, parallel=args.jobs == 2)
+            robots[name] = finish(name, fit(name, alignment))
         return robots
 
     # Stage CSVs and export MuJoCo models on the main thread. Each native
     # fit owns a separate directory. Join all workers before staging cleanup.
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        # Give both jobs to the larger search first. Its subsequent fit
+        # overlaps the smaller arm's serial search and fit.
+        order = sorted(arm_names,
+                       key=lambda name: len(ARMS[name].joints),
+                       reverse=True) if search else arm_names
         pending = {}
-        for name in arm_names:
-            stage_arm(source_report, name, output, capture_dirs)
-            pending[name] = pool.submit(fit, name)
+        for name in order:
+            alignment = stage(name, parallel=not pending)
+            pending[name] = pool.submit(fit, name, alignment)
         for name, future in pending.items():
             robots[name] = finish(name, future.result())
-    return robots
+    return {name: robots[name] for name in arm_names}
 
 
 def run(args):
