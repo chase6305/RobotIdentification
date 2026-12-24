@@ -1,13 +1,11 @@
 """Refit a saved MuJoCo capture from its recorded encoder and torque CSVs."""
 
 import argparse
-from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 
 # The refit CLI only needs dynamics, including when it exports a model.
@@ -18,11 +16,11 @@ import mujoco
 import numpy as np
 
 from arm_models import ARMS
-from capture_io import read_motion, write_median_raw
+from capture_io import output_directory, read_motion, write_median_raw
 from run_experiment import (RAW_ESTIMATORS, add_torque_alignment_arguments,
-                            differentiation_metrics, export_arm_fit,
-                            fit_native_arm, preprocess_training, print_summary,
-                            select_torque_alignment)
+                            configure_native_threads, differentiation_metrics,
+                            export_arm_fit, fit_native_arm, preprocess_training,
+                            print_summary, select_torque_alignment)
 
 _ARM_MODEL_FILES = ("nominal.urdf", "truth.urdf")
 _TRAINING_SPLITS = ("baseline", "optimized")
@@ -185,20 +183,9 @@ def run(args):
         args.huber_delta_nm = source_report.get("huber_delta_nm", .06)
     args.executable = args.executable.resolve(strict=True)
 
-    # Reserve the final path before work. Publish both arms and the report together.
-    args.output.mkdir(parents=True, exist_ok=False)
-    try:
-        with tempfile.TemporaryDirectory(prefix=".arm-refit-",
-                                         dir=args.output.parent) as temporary:
-            staged = Path(temporary) / "capture"
-            staged.mkdir()
-            report = write_refit(args, source_report, arm_names, staged,
-                                 capture_dirs)
-            staged.rename(args.output)
-    except BaseException:
-        with suppress(OSError):
-            args.output.rmdir()
-        raise
+    with output_directory(args.output, staging_prefix=".arm-refit-") as staged:
+        report = write_refit(args, source_report, arm_names, staged,
+                             capture_dirs)
     if args.summary:
         print_summary(report)
     print(args.output / "report.json")
@@ -275,10 +262,7 @@ def main():
     huber.add_argument("--huber-auto", action="store_true")
     huber.add_argument("--huber-delta-nm", type=float)
     args = parser.parse_args()
-    if args.jobs == 2:
-        for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-                    "MKL_NUM_THREADS"):
-            os.environ[key] = "1"
+    configure_native_threads(args.jobs)
     try:
         args.capture = args.capture.resolve(strict=True)
         run(args)

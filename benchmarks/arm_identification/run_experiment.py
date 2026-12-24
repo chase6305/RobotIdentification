@@ -5,11 +5,16 @@ import copy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+
+# The benchmark uses dynamics without a renderer.
+if __name__ == "__main__":
+    os.environ.setdefault("MUJOCO_GL", "disable")
 
 import mujoco
 import numpy as np
@@ -17,8 +22,9 @@ import numpy as np
 from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
                         export_identified_arm, export_payload, extract_arm,
                         flange_box_pose, payload_reference_errors, write_urdf)
-from capture_io import (dataset_header, read_motion, read_replay_windows,
-                        replay_slices, write_dataset, write_raw)
+from capture_io import (dataset_header, output_directory, read_motion,
+                        read_replay_windows, replay_slices, write_dataset,
+                        write_raw)
 from simulation import (ArmDynamics, harmonic_states, inverse_dynamics, rollout,
                         validate_workspace)
 
@@ -306,13 +312,13 @@ def preprocess_training(args, directory, delay):
                                      args.raw_estimator, delay)
 
 
-def run_arm(name, args):
+def run_arm(name, args, output):
     arm = ARMS[name]
     source_bytes = (args.assets_root / arm.urdf).read_bytes()
     source_hash = hashlib.sha256(source_bytes).hexdigest()
     source = ET.fromstring(source_bytes)
     nominal, terminal, effort = extract_arm(source, arm, name)
-    directory = args.output / name
+    directory = output / name
     directory.mkdir()
     nominal_path = directory / "nominal.urdf"
     write_urdf(nominal, nominal_path)
@@ -494,6 +500,26 @@ def parse_jitter(value):
     return value if value == "auto" else float(value)
 
 
+def configure_native_threads(jobs):
+    if jobs == 2:
+        for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                    "MKL_NUM_THREADS"):
+            os.environ[key] = "1"
+
+
+def run_arms(robots, args, output):
+    if args.jobs == 1 or len(robots) == 1:
+        return {name: run_arm(name, args, output) for name in robots}
+
+    # Only independent design jobs reach here. Each writes its own arm directory.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = {
+            name: pool.submit(run_arm, name, args, output) for name in robots
+        }
+        return {name: future.result() for name, future in pending.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets-root",
@@ -647,7 +673,16 @@ def main():
         "--huber-auto",
         action="store_true",
         help="calibrate Huber threshold from training residuals")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="maximum concurrent arm designs with --design-only (default: 1)")
     args = parser.parse_args()
+    if args.jobs == 2 and not args.design_only:
+        parser.error("--jobs 2 requires --design-only")
+    configure_native_threads(args.jobs)
     try:
         args.reference_plan_report = configure_reference_plan(args)
     except (OSError, ValueError) as error:
@@ -744,7 +779,6 @@ def main():
                     f"cannot find {ARMS[name].urdf} in {args.assets_root}")
         if not args.executable.is_file():
             raise ValueError(f"cannot find executable {args.executable}")
-        args.output.mkdir(parents=True, exist_ok=False)
         plan_path = str(
             args.reference_plan) if args.reference_plan is not None else None
         report = {
@@ -782,20 +816,19 @@ def main():
             "outlier_probability": OUTLIER_PROBABILITY,
             "huber_delta_nm": None if args.huber_auto else args.huber_delta_nm,
             "huber_auto": args.huber_auto,
-            "robots": {
-                name: run_arm(name, args) for name in robots
-            },
         }
-        report_path = args.output / "report.json"
-        report_path.write_text(json.dumps(report, indent=2, allow_nan=False) +
-                               "\n",
-                               encoding="utf-8")
+        prefix = ".arm-design-" if args.design_only else None
+        with output_directory(args.output, staging_prefix=prefix) as directory:
+            report["robots"] = run_arms(robots, args, directory)
+            (directory / "report.json").write_text(
+                json.dumps(report, indent=2, allow_nan=False) + "\n",
+                encoding="utf-8")
     except (OSError, KeyError, ET.ParseError, ValueError) as error:
         print(f"arm experiment: {error}", file=sys.stderr)
         return 1
     if args.summary:
         print_summary(report)
-    print(report_path)
+    print(args.output / "report.json")
     return 0
 
 

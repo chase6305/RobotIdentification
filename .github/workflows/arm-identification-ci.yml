@@ -102,8 +102,19 @@ jobs:
           run_experiment --acquisition rollout --actuator-scale 1 --fit-input raw --raw-estimator periodic-fourier \
             --estimate-arm --replay --timestamp-jitter-ms 2 --huber-auto --torque-noise-nm 0.20 --encoder-noise-rad 0.0008 \
             --output build/arms-physical-high-noise
-          run_experiment --design-only --sample-count 161 --design-evaluations 120 \
-            --training-period-s 3.5 --holdout-period-s 5.5 --output build/arms-points
+          design_points() {
+            run_experiment --design-only --sample-count 161 --design-evaluations 120 \
+              --training-period-s 3.5 --holdout-period-s 5.5 "$@"
+          }
+          design_points --output build/arms-points
+          cp -r build/arms-points build/bad-plan
+          sed -i '2s/^[^,]*/-1/' build/bad-plan/openarm/optimized_states.csv
+          if run_experiment --design-only --jobs 2 --reference-plan build/bad-plan --output build/points-parallel; then
+            exit 1
+          fi
+          test ! -e build/points-parallel
+          design_points --jobs 2 --output build/points-parallel
+          diff -qr build/arms-points build/points-parallel
           run_experiment --acquisition rollout --actuator-scale 1 --sample-count 1001 --training-period-s 4 --holdout-period-s 5.5 \
             --capture-dropout 0.12 --encoder-resolution-rad 0.0001 --fit-input raw \
             --raw-estimator periodic-fourier --timestamp-jitter-ms auto --output build/arms-imperfect-capture

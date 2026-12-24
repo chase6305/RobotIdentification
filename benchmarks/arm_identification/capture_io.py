@@ -1,13 +1,37 @@
 """Read and write the processed and recorder-format arm CSV files."""
 
+from contextlib import contextmanager, suppress
 import csv
 from itertools import compress, zip_longest
+from pathlib import Path
+import tempfile
 import warnings
 
 import numpy as np
 
 _CSV_BLOCK_ROWS = 256
 _CSV_FLOAT_FORMAT = "%.17g"
+
+
+@contextmanager
+def output_directory(path, *, staging_prefix=None):
+    """Reserve a new path and optionally publish all arms together on success."""
+    path.mkdir(parents=True, exist_ok=False)
+    if staging_prefix is None:
+        yield path
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix=staging_prefix,
+                                         dir=path.parent) as temporary:
+            staged = Path(temporary) / "capture"
+            staged.mkdir()
+            yield staged
+            staged.rename(path)
+    except BaseException:
+        # Only remove the empty reservation if a concurrent writer left it untouched.
+        with suppress(OSError):
+            path.rmdir()
+        raise
 
 
 def dataset_header(joints, fields=("q", "dq", "ddq", "tau")):

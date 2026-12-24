@@ -70,6 +70,8 @@ build/arm-identification/venv/bin/python benchmarks/arm_identification/check_poi
 
 In each arm directory, `baseline_states.csv`, `optimized_states.csv` and `holdout_states.csv` store joint angles in radians and their first two time derivatives. The `tau/` columns are zero placeholders until acquisition. The checker reads the arm selection and sample count from `report.json`. Add `--robot both --sample-count 401` to require both models and the default count.
 
+Add `--jobs 2` to `--design-only` to generate both plans concurrently. The default is serial. A single model always uses one job. Point export reserves a new directory, then publishes the plans together. If generation fails, you can retry with the same output path. Simulation and fitting during acquisition remain serial.
+
 The plan's `--actuator-scale 1` matches the demo's drive regressor. Set `--sample-count`, `--training-period-s`, and `--holdout-period-s` when generating the plan to change the point count or cycle durations. Faster cycles can cause the designer to reduce the initial motion amplitude to stay within the velocity, acceleration, and jerk bounds.
 
 When you reuse a plan, the runner verifies the asset hash, joint order, timestamps, and Fourier states. It uses the saved point count, periods, and regressor structure. You can use `--robot pm01` or `--robot openarm` on both commands to work with only one URDF.
