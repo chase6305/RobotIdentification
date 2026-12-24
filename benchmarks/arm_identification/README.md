@@ -74,6 +74,10 @@ Add `--jobs 2` to `--design-only` to generate both plans concurrently. The defau
 
 The plan's `--actuator-scale 1` matches the demo's drive regressor. Set `--sample-count`, `--training-period-s`, and `--holdout-period-s` when generating the plan to change the point count or cycle durations. Faster cycles can cause the designer to reduce the initial motion amplitude to stay within the velocity, acceleration, and jerk bounds.
 
+The generator writes each reference trajectory one point at a time.
+`check_points.py` and `--design-only --reference-plan` validate up to 4,096
+rows at a time. Acquisition retains the validated arrays for simulation.
+
 When you reuse a plan, the runner verifies the asset hash, joint order, timestamps, and Fourier states. It uses the saved point count, periods, and regressor structure. You can use `--robot pm01` or `--robot openarm` on both commands to work with only one URDF.
 
 ## Refit a capture

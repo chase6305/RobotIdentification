@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 from arm_models import ARMS
-from capture_io import dataset_header, write_dataset
+from capture_io import dataset_header, reference_blocks, write_dataset
 from check_points import check
 from simulation import matches_reference_states
 
@@ -34,6 +34,51 @@ class PointPlanTest(unittest.TestCase):
                 changed[row, col] += .01
                 self.assertFalse(
                     matches_reference_states(coefficients, changed, 1))
+
+    def test_streamed_and_in_memory_grids_match(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "points.csv"
+            joints = ("joint",)
+            for count in (4095, 4096, 4097, 8192, 8193):
+                with self.subTest(count=count):
+                    points = np.zeros((count, 5))
+                    points[:, 0] = np.linspace(0., 8.3, count)
+                    write_dataset(path, points, dataset_header(joints))
+                    for motion in (None, points):
+                        blocks = list(
+                            reference_blocks(path,
+                                             joints,
+                                             count,
+                                             8.3,
+                                             motion=motion))
+                        data, grid = zip(*blocks)
+                        np.testing.assert_array_equal(np.vstack(data), points)
+                        np.testing.assert_array_equal(np.concatenate(grid),
+                                                      points[:, 0])
+
+    def test_streamed_row_count_and_boundary(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "points.csv"
+            joints = ("joint",)
+            header = ",".join(dataset_header(joints))
+            prefix = header + "\n" + "".join(
+                f"{i},0,0,0,0\n" for i in range(4096))
+            prefix += "  # comment\n\n"
+
+            def read(tail):
+                path.write_text(prefix + tail, encoding="utf-8")
+                return list(reference_blocks(path, joints, 4097, 4096.))
+
+            valid = "4096,0,0,0,0 # endpoint\n"
+            self.assertEqual(len(read(valid)), 2)
+            for tail, error in (("", "wrong number"), (valid + "4097,0,0,0,0",
+                                                       "wrong number"),
+                                ("4095,0,0,0,0", "timestamps must increase"),
+                                ("4096,0,0,0,nan", "invalid motion"),
+                                ("4096,0,0,0", "invalid motion")):
+                with self.subTest(tail=tail), self.assertRaisesRegex(
+                        ValueError, error):
+                    read(tail)
 
     def test_single_model_and_interior_timestamp(self):
         with TemporaryDirectory() as tmp:

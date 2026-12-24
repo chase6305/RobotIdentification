@@ -23,8 +23,8 @@ from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
                         export_identified_arm, export_payload, extract_arm,
                         flange_box_pose, payload_reference_errors, write_urdf)
 from capture_io import (dataset_header, output_directory, read_motion,
-                        read_replay_windows, replay_slices, write_dataset,
-                        write_raw)
+                        read_replay_windows, reference_blocks, replay_slices,
+                        write_dataset, write_raw)
 from simulation import (ArmDynamics, inverse_dynamics, matches_reference_states,
                         rollout, validate_workspace)
 
@@ -89,22 +89,23 @@ def copy_arm_reference_plan(args, name, directory, joints, source_hash):
         filename = f"{split}_states.csv"
         destination = directory / filename
         shutil.copyfile(source / filename, destination)
-        points = read_motion(destination, joints)
+        motion = None if args.design_only else read_motion(destination, joints)
         period = args.holdout_period_s if split == "holdout" else args.training_period_s
-        if len(points) != args.sample_count or not np.allclose(
-                points[:, 0],
-                np.linspace(0.0, period, args.sample_count),
-                rtol=0.0,
-                atol=1e-12):
-            raise ValueError(
-                f"{name}/{split}: saved timestamps disagree with the plan")
-        if not matches_reference_states(design["references"][split], points,
-                                        len(joints)):
-            raise ValueError(
-                f"{name}/{split}: saved states disagree with the Fourier coefficients"
-            )
-        if not args.design_only:
-            motions[split] = points
+        for points, expected in reference_blocks(destination,
+                                                 joints,
+                                                 args.sample_count,
+                                                 period,
+                                                 motion=motion):
+            if not np.allclose(points[:, 0], expected, rtol=0.0, atol=1e-12):
+                raise ValueError(
+                    f"{name}/{split}: saved timestamps disagree with the plan")
+            if not matches_reference_states(design["references"][split], points,
+                                            len(joints)):
+                raise ValueError(
+                    f"{name}/{split}: saved states disagree with the Fourier coefficients"
+                )
+        if motion is not None:
+            motions[split] = motion
     shutil.copyfile(source / "calibration.csv", directory / "calibration.csv")
     read_motion(directory / "calibration.csv", joints)
     return design, motions

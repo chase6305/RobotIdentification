@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, suppress
 import csv
-from itertools import compress, zip_longest
+from itertools import chain, compress, islice, zip_longest
 from pathlib import Path
 import tempfile
 import warnings
@@ -43,6 +43,48 @@ def _check_header(stream, path, expected):
     rows = csv.reader(iter(stream.readline, ""))
     if next(rows, None) != expected:
         raise ValueError(f"unexpected dataset header in {path}")
+
+
+def _motion_blocks(path, joints, block_rows):
+    header = dataset_header(joints)
+    with path.open(newline="", encoding="utf-8") as stream:
+        _check_header(stream, path, header)
+        previous_time = -np.inf
+        for first in stream:
+            # Start each block with a data row to avoid empty-input warnings.
+            # Let loadtxt handle comments and blank lines in the rest.
+            if not first.partition("#")[0].strip():
+                continue
+            lines = chain((first,), islice(stream, block_rows - 1))
+            block = np.loadtxt(lines, delimiter=",", ndmin=2)
+            if block.shape[1] != len(header) or not np.isfinite(block).all():
+                raise ValueError(f"invalid motion samples in {path}")
+            check_time_order(path, block[:, 0], previous_time)
+            previous_time = block[-1, 0]
+            yield block
+
+
+def reference_blocks(path, joints, count, period, *, motion=None):
+    """Pair saved points with slices of the expected inclusive time grid."""
+    block_rows = 4096
+    if motion is None:
+        blocks = _motion_blocks(path, joints, block_rows)
+    else:
+        # Acquisition already needs the full array. Reuse it without reparsing.
+        blocks = (
+            motion[i:i + block_rows] for i in range(0, len(motion), block_rows))
+    start = 0
+    for block in blocks:
+        stop = start + len(block)
+        if stop > count:
+            raise ValueError(f"wrong number of generated points in {path}")
+        expected = np.arange(start, stop, dtype=float) * (period / (count - 1))
+        if stop == count:
+            expected[-1] = period
+        yield block, expected
+        start = stop
+    if start != count:
+        raise ValueError(f"wrong number of generated points in {path}")
 
 
 def read_motion(path, joints, *, max_rows=None):

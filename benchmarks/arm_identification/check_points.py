@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from arm_models import ARMS
-from capture_io import read_motion
+from capture_io import reference_blocks
 from simulation import harmonic_states, matches_reference_states
 
 
@@ -33,21 +33,22 @@ def check(path, sample_count=None, robot=None):
         references = data["design"]["references"]
         for split in ("baseline", "optimized", "holdout"):
             coefficients = references[split]
-            points = read_motion(path / name / f"{split}_states.csv", joints)
-            if len(points) != count:
-                raise ValueError(
-                    f"{name}/{split}: wrong number of generated points")
+            filename = path / name / f"{split}_states.csv"
             duration = report["holdout_period_s" if split ==
                               "holdout" else "training_period_s"]
-            np.testing.assert_allclose(points[:, 0],
-                                       np.linspace(0., duration, count),
-                                       rtol=1e-14,
-                                       atol=0.,
-                                       err_msg=f"{name}/{split}: timestamps")
-            if not matches_reference_states(coefficients, points, len(joints)):
-                raise ValueError(
-                    f"{name}/{split}: joint states disagree with the Fourier coefficients"
-                )
+            for points, expected in reference_blocks(filename, joints, count,
+                                                     duration):
+                np.testing.assert_allclose(
+                    points[:, 0],
+                    expected,
+                    rtol=1e-14,
+                    atol=0.,
+                    err_msg=f"{name}/{split}: timestamps")
+                if not matches_reference_states(coefficients, points,
+                                                len(joints)):
+                    raise ValueError(
+                        f"{name}/{split}: joint states disagree with the Fourier coefficients"
+                    )
             dense_time = np.linspace(0.0, duration, 1001)
             q, dq, ddq = harmonic_states(coefficients, dense_time)
             if (np.any(q < limits["minimum_position_rad"]) or
