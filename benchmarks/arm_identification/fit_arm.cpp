@@ -79,7 +79,7 @@ public:
         return problem;
     }
 
-    [[nodiscard]] RegressionProblem Calibrate(const Dataset& dataset) {
+    [[nodiscard]] BaseParameterBasis Calibrate(const Dataset& dataset) {
         auto problem = BuildProblem(dataset);
         const Eigen::RowVectorXd scales = problem.regressor.cwiseAbs().colwise().maxCoeff();
         // Pinocchio can return roundoff in structurally zero inertia columns.
@@ -88,7 +88,7 @@ public:
         for (Eigen::Index column = 0; column < scales.size(); ++column)
             if (scales[column] <= roundoff_tolerance_) roundoff_columns_.push_back(column);
         ClearRoundoffColumns(problem.regressor);
-        return problem;
+        return BaseParameterBasis(problem.regressor);
     }
 
 private:
@@ -238,8 +238,7 @@ void Design(const char* nominal_urdf,
                                   (.8 * velocity_limit).cwiseMin(4.), Eigen::VectorXd::Constant(model->nv, 25.),
                                   Eigen::VectorXd::Constant(model->nv, 160.)};
     const auto calibration = Calibration(*model, limits);
-    const auto full = arm->Calibrate(calibration);
-    const BaseParameterBasis basis(full.regressor);
+    const auto basis = arm->Calibrate(calibration);
     const BaseParameterRegressor base(arm, basis);
     const auto baseline = SeedDesign(limits, false, training_period);
     const auto holdout = SeedDesign(limits, true, holdout_period);
@@ -415,8 +414,7 @@ void Fit(const char* nominal_urdf,
         return arm->BuildProblem(ReadDatasetCsv((directory / filename).string()));
     };
     const auto calibration_data = ReadDatasetCsv((directory / "calibration.csv").string());
-    const auto calibration = arm->Calibrate(calibration_data);
-    const BaseParameterBasis basis(calibration.regressor);
+    const auto basis = arm->Calibrate(calibration_data);
     const auto holdout_data = ReadDatasetCsv((directory / "holdout.csv").string());
     auto full_holdout = arm->BuildProblem(holdout_data);
     const auto holdout = basis.ReduceProblem(full_holdout);
@@ -583,7 +581,7 @@ void Fit(const char* nominal_urdf,
         }
         std::cout << '}';
         ArmRegression rigid_arm(model, false);
-        const BaseParameterBasis rigid_basis(rigid_arm.Calibrate(calibration_data).regressor);
+        const auto rigid_basis = rigid_arm.Calibrate(calibration_data);
         const auto rigid_train = rigid_basis.ReduceProblem(
             rigid_arm.BuildProblem(ReadDatasetCsv((directory / "train_optimized.csv").string())));
         const auto rigid_holdout = rigid_basis.ReduceProblem(rigid_arm.BuildProblem(holdout_data));
@@ -690,8 +688,7 @@ void EstimateTorqueDelay(const char* nominal_urdf,
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
         throw std::invalid_argument("torque delay search requires a positive bound and Huber threshold");
     ArmRegression arm(LoadModel(nominal_urdf), actuator_terms);
-    const auto calibration = arm.Calibrate(ReadDatasetCsv((directory / "calibration.csv").string()));
-    const BaseParameterBasis basis(calibration.regressor);
+    const auto basis = arm.Calibrate(ReadDatasetCsv((directory / "calibration.csv").string()));
     const auto baseline = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_baseline_raw.csv").string()));
     const auto optimized = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_optimized_raw.csv").string()));
     const bool robust = method == "periodic-fourier-huber";
