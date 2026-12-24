@@ -237,6 +237,13 @@ Add `--estimate-arm` to fit the moving links and drive coefficients together. Th
 
 The runner compares the reloaded binary's predicted holdout torque against `holdout_predicted_physical_arm.csv` to within `1e-7 N·m` and, with `--replay`, steps it under the recorded holdout torques. `physical_arm_fit` in the report contains the full coordinates, solver convergence, holdout errors, and replay results. The demo summary shows this model's metrics.
 
+If the first torque check exceeds the tolerance, the exporter diagonalizes
+the same full link inertias with NumPy and retries the MuJoCo export with
+explicit principal moments and axes. The URDF keeps the original tensors.
+In that case `urdf_import_max_difference_nm` records the initial discrepancy.
+The final MJCF and MJB must pass the same torque and replay checks. Loading
+the URDF directly in MuJoCo may reproduce the original rounding error.
+
 The reloaded arm also predicts torque on 1,024 independent workspace states within the middle 85% of each padded joint interval, with speeds up to 75% of the design caps and accelerations up to 18 rad/s². `workspace_validation` reports the count within the simulated effort limits, the smallest fitted mass-matrix eigenvalue, and the nominal and identified torque errors. These samples are generated independently of the fitted trajectories.
 
 ## Use an existing native build

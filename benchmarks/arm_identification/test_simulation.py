@@ -1,11 +1,16 @@
 """Exercise named-joint ordering and torque handling on a two-hinge model."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import mujoco
 import numpy as np
 
+from arm_models import export_identified_arm, export_mujoco_model
+from capture_io import dataset_header, write_dataset
 from simulation import ArmDynamics, rollout
 
 
@@ -27,6 +32,66 @@ class ArmDynamicsTest(unittest.TestCase):
           </mujoco>
         """)
         self.arm = ArmDynamics._named_model(self.model, ["a", "b"], "test")
+
+    def test_principal_inertia_retry(self):
+        # One hinge through the center of mass. Its acceleration torque
+        # depends on the full tensor along the non-axis-aligned hinge.
+        robot = ET.fromstring("""
+          <robot name="test">
+            <link name="base"/><link name="arm"/>
+            <joint name="a" type="revolute">
+              <parent link="base"/><child link="arm"/>
+              <axis xyz="0 .6 .8"/>
+              <limit lower="-2" upper="2" effort="100" velocity="5"/>
+            </joint>
+          </robot>
+        """)
+        tensor = np.array([[.014, .0005, .0002], [.0005, .013, -.0015],
+                           [.0002, -.0015, .004]])
+        axis = np.array([0., .6, .8])
+        motion = np.zeros((3, 5))
+        motion[:, 0] = [0., .1, .2]
+        motion[:, 3] = [10., -5., 3.]
+        motion[:, 4] = motion[:, 3] * (axis @ tensor @ axis)
+        fit = {
+            "physical_arm_fit": {
+                "full_parameters": [
+                    2., 0., 0., 0., *tensor[np.tril_indices(3)]
+                ]
+            }
+        }
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "holdout_predicted_physical_arm.csv"
+            write_dataset(path, motion, dataset_header(["a"]))
+
+            # Force the retry even on importer versions with lower error.
+            def export(*args, **kwargs):
+                arm, prediction = export_mujoco_model(*args, **kwargs)
+                if not kwargs["principal_inertias"]:
+                    prediction = prediction + 1e-3
+                return arm, prediction
+
+            with patch("arm_models.export_mujoco_model", side_effect=export):
+                arm = export_identified_arm(fit, robot, directory, ["a"],
+                                            motion, None)
+            result = fit["physical_arm_fit"]
+            self.assertGreater(result["urdf_import_max_difference_nm"], 1e-7)
+            self.assertLess(result["reloaded_max_difference_nm"], 1e-12)
+            frame = np.empty(9)
+            mujoco.mju_quat2Mat(frame, arm.model.body_iquat[1])
+            rotation = frame.reshape(3, 3)
+            np.testing.assert_allclose(
+                rotation @ np.diag(arm.model.body_inertia[1]) @ rotation.T,
+                tensor,
+                rtol=0,
+                atol=1e-14)
+            # A genuine discrepancy must still fail after the retry.
+            motion[:, 4] += 1.
+            write_dataset(path, motion, dataset_header(["a"]))
+            with self.assertRaisesRegex(ValueError, "native holdout"):
+                export_identified_arm(fit, robot, directory, ["a"], motion,
+                                      None)
 
     def test_torque_order_and_ownership(self):
         state = np.array([[.1, -.3], [.2, .6], [2., -1.]])

@@ -151,14 +151,19 @@ def export_mujoco_model(urdf,
                         holdout,
                         dense_holdout,
                         candidate,
-                        effort=None):
+                        effort=None,
+                        *,
+                        principal_inertias=False):
     import mujoco
     from simulation import (ArmDynamics, configure_integrator, inverse_dynamics,
                             save_contact_free_mjcf)
 
     binary = urdf.with_suffix(".mjb")
     text = urdf.with_suffix(".xml")
-    model = ArmDynamics.from_urdf(urdf, joints, drive)
+    model = ArmDynamics.from_urdf(urdf,
+                                  joints,
+                                  drive,
+                                  principal_inertias=principal_inertias)
     if dense_holdout is not None:
         configure_integrator(model.model,
                              dense_holdout[1, 0] - dense_holdout[0, 0])
@@ -252,18 +257,30 @@ def export_identified_arm(fit, nominal, directory, joints, holdout, windows):
     drive = drive.reshape(dof, 2) if drive.size else None
     urdf = directory / "identified_arm.urdf"
     write_urdf(estimated, urdf)
-    reloaded, predicted = export_mujoco_model(urdf, joints, drive, holdout,
-                                              windows[0] if windows else None,
-                                              candidate)
     native = read_motion(directory / "holdout_predicted_physical_arm.csv",
                          joints)[:, -dof:]
-    candidate["reloaded_mujoco_holdout_rmse_nm"] = float(
-        np.sqrt(np.mean((predicted - holdout[:, -dof:])**2)))
-    candidate["reloaded_max_difference_nm"] = float(
-        np.max(np.abs(predicted - native)))
-    if candidate["reloaded_max_difference_nm"] > 1e-7:
+    for principal_inertias in (False, True):
+        reloaded, predicted = export_mujoco_model(
+            urdf,
+            joints,
+            drive,
+            holdout,
+            windows[0] if windows else None,
+            candidate,
+            principal_inertias=principal_inertias)
+        difference = float(np.max(np.abs(predicted - native)))
+        if difference <= 1e-7:
+            break
+        # MuJoCo's URDF diagonalization can lose precision for a full
+        # inertia. Retry the same tensor in principal coordinates, keeping
+        # the original torque and replay tolerances.
+        candidate["urdf_import_max_difference_nm"] = difference
+    else:
         raise ValueError(
             "exported arm disagrees with the native holdout prediction")
+    candidate["reloaded_mujoco_holdout_rmse_nm"] = float(
+        np.sqrt(np.mean((predicted - holdout[:, -dof:])**2)))
+    candidate["reloaded_max_difference_nm"] = difference
     if windows is not None:
         native_replay = fit["replay"]["physical_arm"]
         from simulation import replay_windows

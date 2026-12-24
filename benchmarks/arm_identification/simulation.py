@@ -16,6 +16,23 @@ POSITION_GAIN_S2 = 10000.0
 VELOCITY_GAIN_S = 200.0
 
 
+def _set_principal_inertias(spec):
+    """Diagonalize full link-frame tensors from the identified arm URDF."""
+    for body in spec.bodies:
+        if not body.explicitinertial or np.isnan(body.fullinertia[0]):
+            continue
+        xx, yy, zz, xy, xz, yz = body.fullinertia
+        tensor = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
+        moments, axes = np.linalg.eigh(tensor)
+        if np.linalg.det(axes) < 0:
+            axes[:, 2] *= -1
+        # Clear the full tensor so the compiler uses the principal frame
+        # instead of running another approximate diagonalization.
+        body.fullinertia[:] = np.nan
+        body.inertia[:] = moments
+        mujoco.mju_mat2Quat(body.iquat, axes.ravel())
+
+
 @dataclass(frozen=True)
 class ArmDynamics:
     model: mujoco.MjModel
@@ -23,19 +40,28 @@ class ArmDynamics:
     dofs: np.ndarray | slice
 
     @classmethod
-    def from_urdf(cls, urdf, joints, drive_parameters=None):
-        if drive_parameters is None:
+    def from_urdf(cls,
+                  urdf,
+                  joints,
+                  drive_parameters=None,
+                  *,
+                  principal_inertias=False):
+        if drive_parameters is None and not principal_inertias:
             model = mujoco.MjModel.from_xml_path(str(urdf))
         else:
             spec = mujoco.MjSpec.from_file(str(urdf))
-            for name, (armature, damping) in zip(joints,
-                                                 drive_parameters,
-                                                 strict=True):
-                joint = spec.joint(name)
-                if joint is None:
-                    raise ValueError(f"expected hinge joint {name} in {urdf}")
-                joint.armature = armature
-                joint.damping[0] = damping
+            if principal_inertias:
+                _set_principal_inertias(spec)
+            if drive_parameters is not None:
+                for name, (armature, damping) in zip(joints,
+                                                     drive_parameters,
+                                                     strict=True):
+                    joint = spec.joint(name)
+                    if joint is None:
+                        raise ValueError(
+                            f"expected hinge joint {name} in {urdf}")
+                    joint.armature = armature
+                    joint.damping[0] = damping
             model = spec.compile()
         model.opt.gravity[:] = (0.0, 0.0, -9.81)
         return cls._named_model(model, joints, urdf)
