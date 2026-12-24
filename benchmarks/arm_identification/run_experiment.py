@@ -25,8 +25,8 @@ from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
 from capture_io import (dataset_header, output_directory, read_motion,
                         read_replay_windows, replay_slices, write_dataset,
                         write_raw)
-from simulation import (ArmDynamics, harmonic_states, inverse_dynamics, rollout,
-                        validate_workspace)
+from simulation import (ArmDynamics, inverse_dynamics, matches_reference_states,
+                        rollout, validate_workspace)
 
 OUTLIER_PROBABILITY = 0.01
 FOURIER_ESTIMATORS = ("periodic-fourier", "periodic-fourier-huber")
@@ -84,6 +84,7 @@ def copy_arm_reference_plan(args, name, directory, joints, source_hash):
         )
     design = record["design"]
     source = args.reference_plan / name
+    motions = {}
     for split in ("baseline", "optimized", "holdout"):
         filename = f"{split}_states.csv"
         destination = directory / filename
@@ -97,17 +98,16 @@ def copy_arm_reference_plan(args, name, directory, joints, source_hash):
                 atol=1e-12):
             raise ValueError(
                 f"{name}/{split}: saved timestamps disagree with the plan")
-        state = np.hstack(
-            harmonic_states(design["references"][split], points[:, 0]))
-        recorded = points[:, 1:-len(joints)]
-        if state.shape != recorded.shape or not np.allclose(
-                state, recorded, rtol=0.0, atol=1e-12):
+        if not matches_reference_states(design["references"][split], points,
+                                        len(joints)):
             raise ValueError(
                 f"{name}/{split}: saved states disagree with the Fourier coefficients"
             )
+        if not args.design_only:
+            motions[split] = points
     shutil.copyfile(source / "calibration.csv", directory / "calibration.csv")
     read_motion(directory / "calibration.csv", joints)
-    return design
+    return design, motions
 
 
 def make_noise(shape, seed, standard_deviation, outlier_amplitude):
@@ -336,14 +336,15 @@ def run_arm(name, args, output):
         drive_parameters = args.actuator_scale * np.column_stack(
             (0.04 * effort_fraction, 0.02 + 0.05 * effort_fraction))
         design_options.append("actuators")
+    motions = None
     if args.reference_plan_report is None:
         design = run_cpp(args.executable, "design", nominal_path, directory,
                          args.sample_count, args.design_evaluations,
                          args.training_period_s, args.holdout_period_s,
                          *design_options)
     else:
-        design = copy_arm_reference_plan(args, name, directory, arm.joints,
-                                         source_hash)
+        design, motions = copy_arm_reference_plan(args, name, directory,
+                                                  arm.joints, source_hash)
     result = {
         "urdf": arm.urdf,
         "urdf_sha256": source_hash,
@@ -371,10 +372,11 @@ def run_arm(name, args, output):
                 rotation)
     write_urdf(truth, truth_path)
 
-    motions = {
-        split: read_motion(directory / f"{split}_states.csv", arm.joints)
-        for split in ("baseline", "optimized", "holdout")
-    }
+    if motions is None:
+        motions = {
+            split: read_motion(directory / f"{split}_states.csv", arm.joints)
+            for split in ("baseline", "optimized", "holdout")
+        }
     plant = ArmDynamics.from_urdf(truth_path, arm.joints, drive_parameters)
     if drive_parameters is not None:
         result["actuators"] = {

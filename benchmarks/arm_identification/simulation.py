@@ -268,6 +268,19 @@ def harmonic_states(coefficients, time):
     return position, velocity, acceleration
 
 
+def matches_reference_states(coefficients, points, dof):
+    """Compare all recorded q, dq and ddq columns in blocks."""
+    block_rows = 4096
+    for start in range(0, len(points), block_rows):
+        block = points[start:start + block_rows]
+        state = np.hstack(harmonic_states(coefficients, block[:, 0]))
+        recorded = block[:, 1:-dof]
+        if state.shape != recorded.shape or not np.allclose(
+                state, recorded, rtol=0.0, atol=1e-12):
+            return False
+    return True
+
+
 def _reference_samples(coefficients, first, last, step_seconds):
     for start in range(first, last + 1, REFERENCE_CHUNK_STEPS):
         end = min(last + 1, start + REFERENCE_CHUNK_STEPS)

@@ -81,6 +81,7 @@ jobs:
             --no-estimate-payload --output build/arms-repeat-refit
           build/arm-identification/venv/bin/python benchmarks/arm_identification/test_repeat_capture.py
           build/arm-identification/venv/bin/python benchmarks/arm_identification/test_replay_windows.py
+          build/arm-identification/venv/bin/python benchmarks/arm_identification/test_point_plan.py
           build/arm-identification/venv/bin/python benchmarks/arm_identification/check_repeat_capture.py \
             build/arms-repeat-median build/arms-repeat-refit \
             build/arms-noisy-11 build/arms-noisy-29 build/arms-noisy-47 build/arms-noisy-71

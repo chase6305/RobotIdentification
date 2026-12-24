@@ -8,7 +8,7 @@ import numpy as np
 
 from arm_models import ARMS
 from capture_io import read_motion
-from simulation import harmonic_states
+from simulation import harmonic_states, matches_reference_states
 
 
 def check(path, sample_count=None, robot=None):
@@ -44,12 +44,10 @@ def check(path, sample_count=None, robot=None):
                                        rtol=1e-14,
                                        atol=0.,
                                        err_msg=f"{name}/{split}: timestamps")
-            states = np.hstack(harmonic_states(coefficients, points[:, 0]))
-            np.testing.assert_allclose(points[:, 1:-len(joints)],
-                                       states,
-                                       rtol=0.,
-                                       atol=1e-12,
-                                       err_msg=f"{name}/{split}: joint states")
+            if not matches_reference_states(coefficients, points, len(joints)):
+                raise ValueError(
+                    f"{name}/{split}: joint states disagree with the Fourier coefficients"
+                )
             dense_time = np.linspace(0.0, duration, 1001)
             q, dq, ddq = harmonic_states(coefficients, dense_time)
             if (np.any(q < limits["minimum_position_rad"]) or
