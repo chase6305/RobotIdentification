@@ -442,7 +442,7 @@ Dataset ReadDatasetCsv(const std::string& path) {
     const std::size_t dof = dataset.dof();
     const auto& values = input.values;
     while (input.ReadRow()) {
-        Sample sample;
+        auto& sample = dataset.samples.emplace_back();
         sample.time_seconds = values[0];
         std::array<Eigen::VectorXd*, 4> vectors{&sample.position, &sample.velocity, &sample.acceleration,
                                                 &sample.torque};
@@ -450,10 +450,10 @@ Dataset ReadDatasetCsv(const std::string& path) {
             *vectors[group] =
                 Eigen::Map<const Eigen::VectorXd>(values.data() + 1 + group * dof, static_cast<Eigen::Index>(dof));
         }
-        dataset.samples.push_back(std::move(sample));
     }
-    std::string reason;
-    if (!dataset.Validate(&reason)) throw std::runtime_error("dataset CSV is invalid: " + reason);
+    // CsvInput has already checked joint names, row widths, finite values
+    // and timestamp order. A header alone does not make a dataset.
+    if (dataset.samples.empty()) throw std::runtime_error("dataset CSV is invalid: dataset must contain samples");
     return dataset;
 }
 
