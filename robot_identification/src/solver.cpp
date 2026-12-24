@@ -262,15 +262,25 @@ IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions
         }
         // Only prepare another weighted solve when an iteration remains.
         if (options.huber_delta > 0.0 && iterations + 1 < iteration_limit) {
-            // Keep the current solution and recycle the older output buffer.
-            previous_parameters.swap(result.parameters);
-            robust_residual.noalias() = problem.regressor * previous_parameters;
+            robust_residual.noalias() = problem.regressor * result.parameters;
             robust_residual = problem.observation - robust_residual;
             if (!robust_residual.allFinite()) throw std::overflow_error("robust regression residuals are non-finite");
+            bool changed = false;
             for (Eigen::Index row = 0; row < robust_residual.size(); ++row) {
                 const double absolute = std::abs(robust_residual[row]);
-                weights[row] = RobustRowWeight(problem.row_weights[row], options.huber_delta, absolute);
+                const double next_weight = RobustRowWeight(problem.row_weights[row], options.huber_delta, absolute);
+                changed = changed || next_weight != weights[row];
+                weights[row] = next_weight;
             }
+            if (!changed) {
+                // The next IRLS iterate is identical. Count both iterates and
+                // keep this factorization for diagnostics and covariance.
+                iterations += 2;
+                converged = true;
+                break;
+            }
+            // Keep the current solution and recycle the older output buffer.
+            previous_parameters.swap(result.parameters);
         }
     }
     result.predicted = problem.regressor * result.parameters;

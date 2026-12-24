@@ -35,6 +35,29 @@ robot_identification::Dataset MakeDataset(bool outlier) {
     return dataset;
 }
 
+void TestUnchangedHuberWeights() {
+    using namespace robot_identification;
+    auto problem = BuildRegressionProblem(MakeDataset(false), Backend{});
+    problem.row_weights.setLinSpaced(0.5, 1.5);
+    for (const double ridge : {0., 0.01}) {
+        SolverOptions options;
+        options.ridge = ridge;
+        const auto ordinary = Solve(problem, options);
+        options.huber_delta = 1.;
+        for (const std::size_t limit : {1, 2, 30}) {
+            options.max_iterations = limit;
+            const auto robust = Solve(problem, options);
+            if (robust.iterations != (limit == 1 ? 1u : 2u) || robust.converged != (limit > 1) ||
+                robust.parameters != ordinary.parameters || robust.final_row_weights != problem.row_weights ||
+                robust.predicted != ordinary.predicted || robust.residual != ordinary.residual ||
+                robust.rank != ordinary.rank || robust.condition_number != ordinary.condition_number ||
+                robust.covariance != ordinary.covariance) {
+                throw std::runtime_error("unchanged Huber weights must retain the weighted least-squares fit");
+            }
+        }
+    }
+}
+
 void TestHarmonicScaleRobustness() {
     using namespace robot_identification;
     const auto trajectory = [](double amplitude, double angular_frequency) {
@@ -526,6 +549,7 @@ int main() {
     TestScalarMetricBoundaries();
     TestActuatorColumnIsolation();
     TestRobustWeightScales();
+    TestUnchangedHuberWeights();
     TestHarmonicScaleRobustness();
     TestMultiharmonicDerivativesAtZero();
     TestMetricScales();

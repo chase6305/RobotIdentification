@@ -95,6 +95,8 @@ contracts; result status remains `candidate`.
 - `Solve` supports WLS, ridge and Huber IRLS and reuses call-local weighted
   matrices and SVD storage. Reported rank and conditioning describe measured
   data, including with ridge. Returned weights belong to the last completed solve.
+  When every Huber weight is unchanged, the next iterate reuses the current
+  solution and factorization. It still counts toward the iteration limit.
 - Covariance uses the solve's retained singular directions, including augmented
   ridge rows. Ridge solves release the augmented decomposition workspace before
   final measured-data diagnostics, keeping only the covariance directions and
