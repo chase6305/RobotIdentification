@@ -488,16 +488,16 @@ void Fit(const char* nominal_urdf,
         auto full_train = build(filename.c_str());
         const auto train = basis.ReduceProblem(full_train);
         if (!optimized || (!estimate_payload && !estimate_physical_arm)) full_train = {};
-        const auto ols = Solve(train);
-        SolverOptions options;
-        options.huber_delta = huber_delta ? *huber_delta
-                                          : arm_identification::HuberDeltaFromResiduals(
-                                                ols.residual, train.observation.cwiseAbs().maxCoeff());
-        auto robust = Solve(train, options);
+        auto fits = SolveLeastSquaresAndHuber(train, {}, [&](const Eigen::VectorXd& residual) {
+            return huber_delta
+                       ? *huber_delta
+                       : arm_identification::HuberDeltaFromResiduals(residual, train.observation.cwiseAbs().maxCoeff());
+        });
+        auto& robust = fits.huber;
         std::cout << ",\"" << name << "\":{\"ols\":";
-        WriteFit(ols, holdout, oracle, 0., validation);
+        WriteFit(fits.least_squares, holdout, oracle, 0., validation);
         std::cout << ",\"huber\":";
-        WriteFit(robust, holdout, oracle, options.huber_delta, validation);
+        WriteFit(robust, holdout, oracle, fits.huber_delta, validation);
         std::cout << '}';
         if (optimized) {
             WriteTorquePrediction(holdout_data, holdout.regressor * robust.parameters,
@@ -515,7 +515,7 @@ void Fit(const char* nominal_urdf,
                 optimized_covariance = std::move(robust.covariance);
             }
             optimized_parameters = std::move(robust.parameters);
-            optimized_delta = options.huber_delta;
+            optimized_delta = fits.huber_delta;
             if (estimate_payload) {
                 const auto payload_train =
                     arm_identification::PayloadRegression(full_train, payload_prior, payload_column);

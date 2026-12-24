@@ -35,6 +35,48 @@ robot_identification::Dataset MakeDataset(bool outlier) {
     return dataset;
 }
 
+void TestHuberComparison() {
+    using namespace robot_identification;
+    auto problem = BuildRegressionProblem(MakeDataset(true), Backend{});
+    problem.row_weights.setLinSpaced(.5, 1.5);
+    const auto check = [](const IdentificationResult& a, const IdentificationResult& b) {
+        if (a.parameters != b.parameters || a.covariance != b.covariance || a.predicted != b.predicted ||
+            a.residual != b.residual || a.final_row_weights != b.final_row_weights || a.rank != b.rank ||
+            a.condition_number != b.condition_number || a.rmse != b.rmse ||
+            a.max_absolute_error != b.max_absolute_error || a.iterations != b.iterations || a.converged != b.converged)
+            throw std::runtime_error("shared least-squares iterate changed fit results");
+    };
+    for (double ridge : {0., .01}) {
+        SolverOptions options;
+        options.ridge = ridge;
+        const auto initial = Solve(problem, options);
+        for (double delta : {0., .2, 1e3}) {
+            options.huber_delta = delta;
+            for (std::size_t limit : {1, 2, 3, 30}) {
+                options.max_iterations = limit;
+                const auto fits = SolveLeastSquaresAndHuber(problem, options);
+                check(fits.least_squares, initial);
+                check(fits.huber, Solve(problem, options));
+                if (fits.huber_delta != delta) throw std::runtime_error("fixed Huber threshold changed");
+            }
+        }
+        int calls = 0;
+        const auto fits = SolveLeastSquaresAndHuber(problem, options, [&](const Eigen::VectorXd& residual) {
+            ++calls;
+            if (residual != initial.residual) throw std::runtime_error("threshold selector received wrong residual");
+            return .2;
+        });
+        options.huber_delta = .2;
+        if (calls != 1 || fits.huber_delta != .2) throw std::runtime_error("Huber threshold selection failed");
+        check(fits.huber, Solve(problem, options));
+    }
+    try {
+        (void)SolveLeastSquaresAndHuber(problem, {}, [](const auto&) { return -1.; });
+        throw std::runtime_error("accepted invalid Huber threshold");
+    } catch (const std::invalid_argument&) {
+    }
+}
+
 void TestUnchangedHuberWeights() {
     using namespace robot_identification;
     auto problem = BuildRegressionProblem(MakeDataset(false), Backend{});
@@ -549,6 +591,7 @@ int main() {
     TestScalarMetricBoundaries();
     TestActuatorColumnIsolation();
     TestRobustWeightScales();
+    TestHuberComparison();
     TestUnchangedHuberWeights();
     TestHarmonicScaleRobustness();
     TestMultiharmonicDerivativesAtZero();

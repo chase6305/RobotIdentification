@@ -254,7 +254,23 @@ private:
     Eigen::VectorXd retained_singular_values_;
 };
 
-IdentificationResult SolveImpl(const RegressionProblem& problem, const SolverOptions& options, bool reduce_qr) {
+bool UpdateHuberWeights(const Eigen::VectorXd& base,
+                        const Eigen::VectorXd& residual,
+                        double delta,
+                        Eigen::VectorXd& weights) {
+    bool changed = false;
+    for (Eigen::Index row = 0; row < residual.size(); ++row) {
+        const double next_weight = RobustRowWeight(base[row], delta, std::abs(residual[row]));
+        changed = changed || next_weight != weights[row];
+        weights[row] = next_weight;
+    }
+    return changed;
+}
+
+IdentificationResult SolveImpl(const RegressionProblem& problem,
+                               const SolverOptions& options,
+                               bool reduce_qr,
+                               const IdentificationResult* initial = nullptr) {
     std::string reason;
     if (!problem.Validate(&reason)) throw std::invalid_argument("invalid regression problem: " + reason);
     if (!std::isfinite(options.ridge) || options.ridge < 0.0 || !std::isfinite(options.relative_rank_tolerance) ||
@@ -266,12 +282,23 @@ IdentificationResult SolveImpl(const RegressionProblem& problem, const SolverOpt
     Eigen::VectorXd weights = problem.row_weights;
     Eigen::VectorXd previous_parameters;
     IdentificationResult result;
-    WeightedSolveWorkspace workspace(problem, options, reduce_qr);
-    Eigen::VectorXd robust_residual;
-    if (options.huber_delta > 0.0 && options.max_iterations > 1) robust_residual.resize(problem.regressor.rows());
     std::size_t iterations = 0;
     bool converged = options.huber_delta == 0.0;
     const std::size_t iteration_limit = options.huber_delta > 0.0 ? options.max_iterations : 1;
+    if (initial) {
+        // The initial fit already includes diagnostics for the base weights.
+        if (iteration_limit == 1 ||
+            !UpdateHuberWeights(problem.row_weights, initial->residual, options.huber_delta, weights)) {
+            result = *initial;
+            result.iterations = std::min<std::size_t>(iteration_limit, 2);
+            result.converged = converged || iteration_limit > 1;
+            return result;
+        }
+        previous_parameters = initial->parameters;
+        iterations = 1;
+    }
+    WeightedSolveWorkspace workspace(problem, options, reduce_qr);
+    Eigen::VectorXd robust_residual;
     for (; iterations < iteration_limit; ++iterations) {
         workspace.Compute(problem, weights, result);
         if (!result.parameters.allFinite()) throw std::runtime_error("parameter solution is non-finite");
@@ -287,14 +314,7 @@ IdentificationResult SolveImpl(const RegressionProblem& problem, const SolverOpt
             robust_residual.noalias() = problem.regressor * result.parameters;
             robust_residual = problem.observation - robust_residual;
             if (!robust_residual.allFinite()) throw std::overflow_error("robust regression residuals are non-finite");
-            bool changed = false;
-            for (Eigen::Index row = 0; row < robust_residual.size(); ++row) {
-                const double absolute = std::abs(robust_residual[row]);
-                const double next_weight = RobustRowWeight(problem.row_weights[row], options.huber_delta, absolute);
-                changed = changed || next_weight != weights[row];
-                weights[row] = next_weight;
-            }
-            if (!changed) {
+            if (!UpdateHuberWeights(problem.row_weights, robust_residual, options.huber_delta, weights)) {
                 // The next IRLS iterate is identical. Count both iterates and
                 // keep this factorization for diagnostics and covariance.
                 iterations += 2;
@@ -324,6 +344,17 @@ IdentificationResult SolveImpl(const RegressionProblem& problem, const SolverOpt
 
 IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options) {
     return SolveImpl(problem, options, false);
+}
+
+HuberComparison SolveLeastSquaresAndHuber(const RegressionProblem& problem,
+                                          SolverOptions options,
+                                          const std::function<double(const Eigen::VectorXd&)>& select_delta) {
+    SolverOptions initial_options = options;
+    initial_options.huber_delta = 0.;
+    auto initial = Solve(problem, initial_options);
+    if (select_delta) options.huber_delta = select_delta(initial.residual);
+    auto huber = SolveImpl(problem, options, false, &initial);
+    return {std::move(initial), std::move(huber), options.huber_delta};
 }
 
 IdentificationResult SolveWithQrReduction(const RegressionProblem& problem, const SolverOptions& options) {

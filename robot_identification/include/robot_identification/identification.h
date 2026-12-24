@@ -206,6 +206,21 @@ struct IdentificationResult {
 
 [[nodiscard]] IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options = {});
 
+struct HuberComparison {
+    IdentificationResult least_squares;
+    IdentificationResult huber;
+    double huber_delta;
+};
+
+// Compare fits on the same data and reuse the least-squares solution as
+// IRLS iteration one. If supplied, select_delta is called once with the
+// least-squares residual and overrides options.huber_delta. It must leave
+// the problem unchanged.
+[[nodiscard]] HuberComparison SolveLeastSquaresAndHuber(
+    const RegressionProblem& problem,
+    SolverOptions options = {},
+    const std::function<double(const Eigen::VectorXd&)>& select_delta = {});
+
 // Opt in to reducing a tall, unregularized weighted system by Householder
 // QR before each SVD. This retains the original rows for residuals and Huber
 // updates but changes floating-point rounding. Other shapes and ridge fits

@@ -104,6 +104,10 @@ contracts; result status remains `candidate`.
   data, including with ridge. Returned weights belong to the last completed solve.
   When every Huber weight is unchanged, the next iterate reuses the current
   solution and factorization. It still counts toward the iteration limit.
+- `SolveLeastSquaresAndHuber` returns both fits and the threshold used. It
+  counts the least-squares fit as the first IRLS iteration. The optional
+  threshold selector receives its residuals once, so a caller can estimate
+  the Huber threshold without repeating the first decomposition.
 - `SolveWithQrReduction` is an opt-in variant for tall, unregularized problems.
   It applies Householder reflectors to each weighted observation vector and
   computes the SVD of the square triangular factor. This avoids forming the
