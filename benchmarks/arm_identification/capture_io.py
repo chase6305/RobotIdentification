@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 
-_MEDIAN_BLOCK_ROWS = 256
+_CSV_BLOCK_ROWS = 256
 _CSV_FLOAT_FORMAT = "%.17g"
 
 
@@ -85,13 +85,17 @@ def read_replay_windows(path, joints, window_count, window_seconds):
     return windows
 
 
+def _write_rows(output, rows):
+    row_format = ",".join([_CSV_FLOAT_FORMAT] * rows.shape[1]) + "\n"
+    for start in range(0, len(rows), _CSV_BLOCK_ROWS):
+        block = rows[start:start + _CSV_BLOCK_ROWS]
+        output.write("".join(row_format % tuple(row) for row in block.tolist()))
+
+
 def write_dataset(path, labels, header):
-    np.savetxt(path,
-               labels,
-               fmt=_CSV_FLOAT_FORMAT,
-               delimiter=",",
-               header=",".join(header),
-               comments="")
+    with path.open("w", newline="", encoding="utf-8") as output:
+        output.write(",".join(header) + "\n")
+        _write_rows(output, labels)
 
 
 def _read_csv_block(stream):
@@ -107,7 +111,7 @@ def _read_csv_block(stream):
         return np.loadtxt(iter(stream.readline, ""),
                           delimiter=",",
                           ndmin=2,
-                          max_rows=_MEDIAN_BLOCK_ROWS)
+                          max_rows=_CSV_BLOCK_ROWS)
 
 
 def read_raw_blocks(path, header):
@@ -168,7 +172,6 @@ def write_median_raw(path, inputs, joints):
     """Write median joint positions and torques at matching timestamps."""
     primary_path, *repeat_paths = inputs
     header = dataset_header(joints, ("q", "tau"))
-    row_format = ",".join([_CSV_FLOAT_FORMAT] * len(header)) + "\n"
     capture_blocks = [
         read_raw_blocks(capture_path, header) for capture_path in inputs
     ]
@@ -202,8 +205,7 @@ def write_median_raw(path, inputs, joints):
                 primary_rows[:, 1:] = np.median(channels,
                                                 axis=0,
                                                 overwrite_input=True)
-            output.write("".join(
-                row_format % tuple(row) for row in primary_rows.tolist()))
+            _write_rows(output, primary_rows)
             previous_time = timestamps[-1]
             rows_written += len(primary_rows)
         if rows_written < 3:

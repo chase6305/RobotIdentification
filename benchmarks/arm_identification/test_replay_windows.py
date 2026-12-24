@@ -6,7 +6,8 @@ import unittest
 
 import numpy as np
 
-from capture_io import read_motion, read_replay_windows, replay_slices
+from capture_io import (_CSV_BLOCK_ROWS, dataset_header, read_motion,
+                        read_replay_windows, replay_slices, write_dataset)
 
 
 class ReplayWindowTest(unittest.TestCase):
@@ -22,6 +23,23 @@ class ReplayWindowTest(unittest.TestCase):
             t = i / 8 + (offset if i == 3 else 0)
             rows.append(f"{t},{i},{-i},{i * 2},{i / 3:.17g}")
         self.path.write_bytes("\r\n\r\n".join(rows).encode())
+
+    def test_dense_writer_across_block_boundary(self):
+        expected = self.path.with_suffix(".expected")
+        header = dataset_header(["j"])
+        count = _CSV_BLOCK_ROWS + 1
+        rows = np.arange(count * 10, dtype=float).reshape(count, 10)[:, ::2]
+        rows[:, 0] /= 3000.
+        rows[-1, 1:] = [-0., 1. / 3., np.finfo(float).tiny, np.finfo(float).max]
+        np.savetxt(expected,
+                   rows,
+                   fmt="%.17g",
+                   delimiter=",",
+                   header=",".join(header),
+                   comments="")
+        write_dataset(self.path, rows, header)
+        self.assertEqual(self.path.read_bytes(), expected.read_bytes())
+        np.testing.assert_array_equal(read_motion(self.path, ["j"]), rows)
 
     def test_shared_and_disjoint_samples(self):
         for count, starts in ((9, [0, 1, 3, 5]), (17, [0, 4, 8, 13])):
