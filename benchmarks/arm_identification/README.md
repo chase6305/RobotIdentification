@@ -59,13 +59,16 @@ All 1,024 separately sampled workspace states per arm were within the effort lim
 
 ## Generate and reuse point plans
 
-Each arm has two 8 s training trajectories (baseline and optimized) and a separate 6.25 s holdout, with 401 points per trajectory by default. The reference CSVs contain time, joint positions, velocities, and accelerations. MuJoCo evaluates the Fourier reference on its own integration grid when tracking these points, so actual measured states are saved separately.
+The default selection generates independent joint-space references for the PM01 left arm (5 joints) and the OpenArm left arm (7 joints). It does not plan coordinated left/right motion or check collisions between arms. Each arm has two 8 s training trajectories (baseline and optimized) and a separate 6.25 s holdout, with 401 points per trajectory by default. The reference CSVs contain time, joint positions, velocities, and accelerations. MuJoCo evaluates the Fourier reference on its own integration grid when tracking these points, so actual measured states are saved separately.
 
 ```bash
 ./scripts/run_arm_identification.sh --design-only --actuator-scale 1 --output build/arm-points
+build/arm-identification/venv/bin/python benchmarks/arm_identification/check_points.py build/arm-points
 ./scripts/run_arm_identification.sh --demo --reference-plan build/arm-points \
   --output build/arm-planned-demo
 ```
+
+In each arm directory, `baseline_states.csv`, `optimized_states.csv` and `holdout_states.csv` store joint angles in radians and their first two time derivatives. The `tau/` columns are zero placeholders until acquisition. The checker reads the arm selection and sample count from `report.json`. Add `--robot both --sample-count 401` to require both models and the default count.
 
 The plan's `--actuator-scale 1` matches the demo's drive regressor. Set `--sample-count`, `--training-period-s`, and `--holdout-period-s` when generating the plan to change the point count or cycle durations. Faster cycles can cause the designer to reduce the initial motion amplitude to stay within the velocity, acceleration, and jerk bounds.
 

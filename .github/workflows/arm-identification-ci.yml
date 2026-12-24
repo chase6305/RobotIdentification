@@ -138,7 +138,7 @@ jobs:
           build/arm-identification/venv/bin/python benchmarks/arm_identification/check_raw_preprocessing.py \
             build/arm-identification/benchmark/arm_identification build/arms-rollout-raw/report.json \
             build/arms-encoder-spikes/report.json build/arms-encoder-robust/report.json
-          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_points.py build/arms-points
+          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_points.py build/arms-points --sample-count 161 --robot both
           run_experiment --reference-plan build/arms-points --acquisition rollout --fit-input raw \
             --raw-estimator periodic-fourier --output build/arms-planned-capture
           for arm in pm01 openarm; do
