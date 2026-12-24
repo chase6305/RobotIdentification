@@ -133,7 +133,11 @@ public:
         // Ridge solves need only the augmented decomposition during IRLS;
         // SetDiagnostics measures observability once with the final weights.
         if (ridge_rows_ == 0) {
-            if (triangular_.size()) {
+            // A reflector update can overflow even when the projected
+            // observation fits in double. Leave headroom for dot products
+            // and subtraction, otherwise use the direct SVD for this iterate.
+            if (triangular_.size() &&
+                weighted_observation_.cwiseAbs().maxCoeff() <= std::numeric_limits<double>::max() / (4. * data_rows_)) {
                 ReduceWeightedSystem();
                 diagnostic_svd_->compute(triangular_);
             } else {

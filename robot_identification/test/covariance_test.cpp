@@ -88,6 +88,15 @@ void TestQrReduction() {
                 throw std::runtime_error("QR reduction changed measured-data fit or diagnostics");
         }
     }
+    // No direction is observable if every column is zero.
+    const auto original = problem.regressor;
+    problem.regressor.setZero();
+    const auto zero = SolveWithQrReduction(problem);
+    if (zero.rank != 0 || !zero.parameters.isZero() || !zero.covariance.isZero() ||
+        !std::isinf(zero.condition_number) || zero.residual != problem.observation)
+        throw std::runtime_error("zero regressor acquired a spurious direction");
+    problem.regressor = original;
+
     // Ridge, square and underdetermined problems retain the original path.
     for (int n : {rows, 4, 3}) {
         problem.sample_count = n;
@@ -155,6 +164,15 @@ int main() {
             throw std::runtime_error("representable covariance changed with regressor scale");
         }
     }
+    // The projected observation is representable, but the first
+    // Householder update would multiply 1.6e308 by 1.5.
+    problem.regressor = Eigen::MatrixXd::Constant(4, 1, 1e307);
+    problem.observation = Eigen::Vector4d(1.6e308, 0., 0., 0.);
+    const auto extreme = robot_identification::SolveWithQrReduction(problem);
+    if (extreme.rank != 1 || !extreme.parameters.allFinite() || !extreme.covariance.allFinite() ||
+        std::abs(extreme.parameters[0] - 4.) > 1e-13 || std::abs(extreme.covariance(0, 0) - 16.) > 1e-12)
+        throw std::runtime_error("QR projection lost a representable solution");
+
     // Uniform row-weight scaling cancels between residual variance and
     // information. Neither intermediate must erase a representable covariance.
     for (double scale : {1e-100, 1.0, 1e100}) {

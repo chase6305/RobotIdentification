@@ -223,8 +223,8 @@ struct HuberComparison {
 
 // Opt in to reducing a tall, unregularized weighted system by Householder
 // QR before each SVD. This retains the original rows for residuals and Huber
-// updates but changes floating-point rounding. Other shapes and ridge fits
-// follow Solve's usual path.
+// updates but changes floating-point rounding. Other shapes, ridge fits, and
+// extreme observations at risk of overflow follow Solve's usual path.
 [[nodiscard]] IdentificationResult SolveWithQrReduction(const RegressionProblem& problem,
                                                         const SolverOptions& options = {});
 
