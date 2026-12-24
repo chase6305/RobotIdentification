@@ -117,8 +117,16 @@ robot_identification::Dataset ReconstructPeriodicFourier(const robot_identificat
     robot_identification::Dataset output{raw.joint_names, {}};
     output.samples.reserve(raw.time_seconds.size());
     for (Eigen::Index row = 0; row < raw.time_seconds.size(); ++row) {
-        Eigen::RowVectorXd velocity = Eigen::RowVectorXd::Zero(dof);
-        Eigen::RowVectorXd acceleration = Eigen::RowVectorXd::Zero(dof);
+        auto& sample = output.samples.emplace_back();
+        sample.time_seconds = raw.time_seconds[row];
+        sample.position.resize(dof);
+        sample.position.transpose().noalias() = basis.row(row) * model.coefficients;
+        sample.position += model.position_offset.transpose();
+        sample.torque = raw.torque.row(row).transpose();
+        sample.velocity.setZero(dof);
+        sample.acceleration.setZero(dof);
+        auto velocity = sample.velocity.transpose();
+        auto acceleration = sample.acceleration.transpose();
         for (Eigen::Index mode = 1; mode <= modes; ++mode) {
             const double omega = fundamental * mode;
             const double sine = basis(row, 2 * mode - 1);
@@ -128,9 +136,6 @@ robot_identification::Dataset ReconstructPeriodicFourier(const robot_identificat
             velocity += omega * (cosine * sine_coefficient - sine * cosine_coefficient);
             acceleration -= (omega * omega) * (sine * sine_coefficient + cosine * cosine_coefficient);
         }
-        output.samples.push_back({raw.time_seconds[row],
-                                  (model.position_offset + basis.row(row) * model.coefficients).transpose(),
-                                  velocity.transpose(), acceleration.transpose(), raw.torque.row(row).transpose()});
     }
     return output;
 }
