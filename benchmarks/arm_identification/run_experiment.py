@@ -282,9 +282,9 @@ def add_torque_alignment_arguments(parser):
 
     parser.add_argument(
         "--delay-acceptance",
-        choices=("relative", "paired"),
+        choices=("relative", "paired", "crossfit"),
         help=
-        "accept torque shifts by relative loss (default) or paired block comparisons on both training trajectories"
+        "score shifts by relative loss (default), paired transfer or two-fold cross-fitting"
     )
 
 
@@ -312,8 +312,8 @@ def select_torque_alignment(args, directory, metadata, *, parallel=False):
                    *actuator_options)
         if args.delay_solver == "qr-svd":
             command += ("--qr-svd",)
-        if args.delay_acceptance == "paired":
-            command += ("--paired",)
+        if args.delay_acceptance in ("paired", "crossfit"):
+            command += ("--" + args.delay_acceptance,)
         if parallel:
             command += ("--jobs", 2)
         return run_cpp(args.executable, *command)

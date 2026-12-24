@@ -8,3 +8,6 @@ find_package(robot_identification_pinocchio 0.2.0 REQUIRED)
 add_executable(arm_identification fit_arm.cpp forward_validation.cpp observable_parameters.cpp
   payload_fit.cpp physical_arm_fit.cpp raw_preprocessing.cpp)
 target_link_libraries(arm_identification PRIVATE robot_identification::pinocchio Threads::Threads)
+
+add_executable(delay_acceptance_test EXCLUDE_FROM_ALL delay_acceptance_test.cpp)
+target_link_libraries(delay_acceptance_test PRIVATE robot_identification::robot_identification)

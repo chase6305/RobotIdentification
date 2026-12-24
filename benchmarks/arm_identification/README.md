@@ -195,7 +195,7 @@ To test alignment against a known torque latency, simulate the delay in the trai
 
 A positive delay means that torque recorded at time `t` describes the arm at `t - d`. The Fourier estimator evaluates position and derivatives at `t - d`, keeping the original recorded time and torque value in the processed CSV. The alignment uses the periodic extension at the endpoints. The captured holdout stays synchronized and is shared across both fits.
 
-Use `--search-torque-delay-ms 20` to search up to 20 ms in either direction. The search transfers each model between the two training trajectories. By default it accepts a shift when the mean cross-trajectory Huber loss improves by at least 2% compared with zero delay. It fits the encoder harmonics once on up to 801 points per trajectory and checks up to 17 grid shifts. For an accepted interior shift, it can evaluate one candidate between grid points and keeps that candidate if the loss decreases. The final fit uses all available samples. The per-arm `torque_alignment` report includes the tested range, loss, and applied delay. A refit inherits that delay unless an alignment option is supplied.
+Use `--search-torque-delay-ms 20` to search up to 20 ms in either direction. By default the search transfers each model between the two training trajectories. It accepts a shift when the mean cross-trajectory Huber loss improves by at least 2% compared with zero delay. It fits the encoder harmonics once on up to 801 points per trajectory and checks up to 17 grid shifts. For an accepted interior shift, it can evaluate one candidate between grid points and keeps that candidate if the loss decreases. The final fit uses all available samples. The per-arm `torque_alignment` report includes the tested range, loss, and applied delay. A refit inherits that delay unless an alignment option is supplied.
 
 For a faster search on tall regression systems, add `--delay-solver qr-svd`.
 The default is `svd`. Both options require `--search-torque-delay-ms` when
@@ -246,6 +246,38 @@ the estimated standard error and the thresholds. Compare
 A consistent small change can pass even below 2%, while conflicting
 trajectories can reject a larger change. Check synchronized captures
 before using the option on new data.
+
+### Estimating small shifts with cross-fitting
+
+Use `--delay-acceptance crossfit` when a model fitted on one motion
+predicts the other motion poorly. This option needs the same periodic
+estimator, positive search bound and 32 samples per trajectory as
+`paired`. Each arm still gets its own delay estimate.
+
+```bash
+./scripts/run_arm_identification.sh --refit build/arms-delayed --jobs 2 \
+  --search-torque-delay-ms 20 --delay-solver qr-svd --delay-acceptance crossfit \
+  --output build/arms-delay-crossfit
+```
+
+At each candidate delay, one regression uses the even-indexed samples
+of both training motions and predicts the odd ones. A second regression
+reverses the roles. Indices start at zero on each sampled trajectory.
+All joints at a given sample stay together. The search uses at most
+three solves per fold (initial fit and two Huber updates). It restores
+the residuals to time order for the same 32-block comparison described
+above. The final physical fit keeps its usual iteration limit.
+
+Both trajectories must improve. A mean reduction below 2% must exceed
+three estimated standard errors, even for reductions below 0.5%.
+The report records `acceptance`, `folds`, `max_iterations_per_fold`,
+the paired diagnostics and a zero `minimum_relative_improvement`.
+Zero means there is no fixed percentage floor. A tie keeps zero delay.
+
+The folds share the encoder fit and nearby samples may have correlated
+torque errors. Check synchronized captures for false shifts and compare
+holdout error before adopting this option. The delay search never reads
+the holdout.
 
 ## Drive dynamics, whole-arm fit, and payload
 

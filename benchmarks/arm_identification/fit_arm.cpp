@@ -29,6 +29,7 @@
 namespace {
 namespace fs = std::filesystem;
 using namespace robot_identification;
+using arm_identification::DelayAcceptance;
 using robot_identification_pinocchio::PinocchioRegressor;
 
 constexpr std::size_t kTrajectorySamples = 401;
@@ -652,14 +653,13 @@ void ProcessTraining(const fs::path& directory, std::size_t size, std::string_vi
     std::cout << "}\n";
 }
 
-double MeanHuberLoss(const RegressionProblem& problem,
-                     const Eigen::VectorXd& parameters,
+double MeanHuberLoss(const Eigen::VectorXd& absolute,
+                     std::size_t samples,
                      double delta,
                      arm_identification::LossBlocks* blocks) {
-    const Eigen::VectorXd absolute = (problem.observation - problem.regressor * parameters).cwiseAbs();
     const Eigen::ArrayXd quadratic = absolute.array().min(delta);
     const auto losses = .5 * quadratic.square() + delta * (absolute.array() - quadratic);
-    if (blocks) *blocks = arm_identification::BlockLosses(losses.matrix(), problem.sample_count);
+    if (blocks) *blocks = arm_identification::BlockLosses(losses.matrix(), samples);
     return losses.mean();
 }
 
@@ -689,8 +689,10 @@ void EstimateTorqueDelay(const char* nominal_urdf,
                          bool actuator_terms,
                          bool parallel,
                          bool reduce_qr,
-                         bool paired) {
+                         DelayAcceptance acceptance) {
     using arm_identification::PairedLoss;
+    const bool paired = acceptance != DelayAcceptance::Relative;
+    const bool cross_fit = acceptance == DelayAcceptance::CrossFit;
     if (method != "periodic-fourier" && method != "periodic-fourier-huber")
         throw std::invalid_argument("torque delay search requires a periodic Fourier estimator");
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
@@ -699,12 +701,16 @@ void EstimateTorqueDelay(const char* nominal_urdf,
     const auto basis = arm.Calibrate(ReadDatasetCsv((directory / "calibration.csv").string()));
     const auto baseline = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_baseline_raw.csv").string()));
     const auto optimized = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_optimized_raw.csv").string()));
+    if (paired)
+        arm_identification::RequireDelayBlocks(std::min(baseline.time_seconds.size(), optimized.time_seconds.size()));
     const bool robust = method == "periodic-fourier-huber";
     const auto baseline_model = arm_identification::FitPeriodicFourier(baseline, harmonics, robust);
     const auto optimized_model = arm_identification::FitPeriodicFourier(optimized, harmonics, robust);
     SolverOptions options;
     options.huber_delta = huber_delta;
-    options.max_iterations = 12;
+    // Limit per-candidate work in cross-fitting to the initial solve and
+    // two robust updates. Final identification retains its full budget.
+    options.max_iterations = cross_fit ? 3 : 12;
     options.convergence_tolerance = 1e-6;
     const auto build = [&](const RawDataset& raw, const arm_identification::PeriodicFourierModel& model,
                            double seconds) {
@@ -720,16 +726,23 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
-        const auto fit_a = solve(a, options);
-        const auto fit_b = solve(b, options);
+        const auto fit_a = cross_fit ? solve(arm_identification::DelayFold(a, b, 0), options) : solve(a, options);
+        const auto fit_b = cross_fit ? solve(arm_identification::DelayFold(a, b, 1), options) : solve(b, options);
         if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count()) {
             if (require_valid) throw std::runtime_error("torque delay search lost identifiable directions");
             return std::numeric_limits<double>::infinity();
         }
-        // Transfer each trajectory's fitted model to the other training trajectory.
-        const double loss =
-            .5 * (MeanHuberLoss(a, fit_b.parameters, huber_delta, blocks ? &blocks->baseline : nullptr) +
-                  MeanHuberLoss(b, fit_a.parameters, huber_delta, blocks ? &blocks->optimized : nullptr));
+        const auto evaluate = [&](const RegressionProblem& problem, const Eigen::VectorXd& transferred,
+                                  arm_identification::LossBlocks* trace) {
+            if (cross_fit)
+                return MeanHuberLoss(
+                    arm_identification::CrossFitResidual(problem, fit_a.parameters, fit_b.parameters).cwiseAbs(),
+                    problem.sample_count, huber_delta, trace);
+            return MeanHuberLoss((problem.observation - problem.regressor * transferred).cwiseAbs(),
+                                 problem.sample_count, huber_delta, trace);
+        };
+        const double loss = .5 * (evaluate(a, fit_b.parameters, blocks ? &blocks->baseline : nullptr) +
+                                  evaluate(b, fit_a.parameters, blocks ? &blocks->optimized : nullptr));
         if (!std::isfinite(loss)) {
             if (require_valid) throw std::runtime_error("torque delay search loss is non-finite");
             return std::numeric_limits<double>::infinity();
@@ -779,8 +792,11 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         if (index % kCoarseStep != 0) fine.push_back(index);
     search_grid(fine);
 
-    const double minimum_improvement =
-        paired ? arm_identification::kPairedMinimumImprovement : arm_identification::kRelativeMinimumImprovement;
+    // Cross-fitted gains are compared to their paired variation rather
+    // than imposing the transfer-specific 0.5% floor on smaller gains.
+    const double minimum_improvement = cross_fit ? 0.
+                                                 : (paired ? arm_identification::kPairedMinimumImprovement
+                                                           : arm_identification::kRelativeMinimumImprovement);
     arm_identification::PairedGain gain{};
     if (paired) gain = CompareLosses(comparisons[kSearchSteps], comparisons[best_index + kSearchSteps]);
     const bool accepted = best_index != 0 && best_loss <= (1. - minimum_improvement) * zero_loss &&
@@ -819,7 +835,12 @@ void EstimateTorqueDelay(const char* nominal_urdf,
               << ",\"minimum_relative_improvement\":" << minimum_improvement
               << ",\"maximum_delay_ms\":" << maximum_delay_ms << ",\"huber_delta_nm\":" << huber_delta;
     if (paired) {
-        std::cout << ",\"acceptance\":\"paired\",\"blocks_per_trajectory\":" << arm_identification::kDelayBlocks
+        if (cross_fit)
+            std::cout << ",\"acceptance\":\"crossfit\",\"folds\":2,\"max_iterations_per_fold\":"
+                      << options.max_iterations;
+        else
+            std::cout << ",\"acceptance\":\"paired\"";
+        std::cout << ",\"blocks_per_trajectory\":" << arm_identification::kDelayBlocks
                   << ",\"baseline_loss_reduction\":" << gain.baseline
                   << ",\"optimized_loss_reduction\":" << gain.optimized
                   << ",\"loss_reduction_standard_error\":" << gain.standard_error
@@ -895,24 +916,27 @@ int main(int argc, char** argv) {
         } else if (argc >= 8 && mode == "align") {
             bool parallel = false;
             bool reduce_qr = false;
-            bool paired = false;
+            auto acceptance = DelayAcceptance::Relative;
             const bool actuators = argc >= 9 && std::string_view(argv[8]) == "actuators";
             for (int i = actuators ? 9 : 8; i < argc; ++i) {
                 const std::string_view option = argv[i];
                 if (option == "--qr-svd" && !reduce_qr) {
                     reduce_qr = true;
-                } else if (option == "--paired" && !paired) {
-                    paired = true;
+                } else if (option == "--paired" && acceptance == DelayAcceptance::Relative) {
+                    acceptance = DelayAcceptance::Paired;
+                } else if (option == "--crossfit" && acceptance == DelayAcceptance::Relative) {
+                    acceptance = DelayAcceptance::CrossFit;
                 } else if (option == "--jobs" && !parallel && i + 1 < argc && std::string_view(argv[i + 1]) == "2") {
                     parallel = true;
                     ++i;
                 } else {
-                    throw std::invalid_argument("expected [actuators] [--qr-svd] [--paired] [--jobs 2] for alignment");
+                    throw std::invalid_argument(
+                        "expected [actuators] [--qr-svd] [--paired|--crossfit] [--jobs 2] for alignment");
                 }
             }
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
-                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr, paired);
+                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr, acceptance);
         } else if (argc == 6 && mode == "preprocess-training") {
             ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
                             ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
@@ -927,7 +951,7 @@ int main(int argc, char** argv) {
                          "       arm_identification fit NOMINAL_URDF DIRECTORY HUBER_DELTA_NM_OR_AUTO "
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
-                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--paired] [--jobs 2]\n"
+                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--paired|--crossfit] [--jobs 2]\n"
                          "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
                          "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "

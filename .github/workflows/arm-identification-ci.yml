@@ -45,6 +45,8 @@ jobs:
             ./scripts/run_arm_identification.sh --assets-root build/HumanoidAssets "$@"
           }
           run_experiment --output build/arms-clean --torque-noise-nm 0 --outlier-nm 0
+          cmake --build build/arm-identification/benchmark --target delay_acceptance_test --parallel 1
+          build/arm-identification/benchmark/delay_acceptance_test
           for seed in 20261124 11 29 47 71; do
             run_experiment --output "build/arms-noisy-$seed" --seed "$seed"
           done
@@ -165,6 +167,12 @@ jobs:
           ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
             --robot pm01 --seed 47 --search-torque-delay-ms 20 --delay-acceptance paired \
             --output build/arms-paired-sync
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot openarm --seed 379 --torque-delay-ms 3.4 --search-torque-delay-ms 20 \
+            --delay-acceptance crossfit --output build/arms-small-crossfit
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 \
+            --search-torque-delay-ms 20 --delay-acceptance crossfit --delay-solver qr-svd \
+            --output build/arms-sync-crossfit
           python - <<'PYCODE'
           import json
           from pathlib import Path
@@ -185,6 +193,17 @@ jobs:
           sync = robot("paired-sync", "pm01")["torque_alignment"]
           assert sync["delay_ms"] == 0 and sync["best_trial_delay_ms"] != 0
           assert sync["baseline_loss_reduction"] < 0 < sync["optimized_loss_reduction"]
+          cross = robot("small-crossfit", "openarm")["torque_alignment"]
+          assert cross["acceptance"] == "crossfit" and cross["folds"] == 2
+          assert cross["max_iterations_per_fold"] == 3 and cross["minimum_relative_improvement"] == 0
+          assert abs(cross["delay_ms"] - 3.4) < 0.6
+          gain = cross["zero_delay_huber_loss"] - cross["best_trial_huber_loss"]
+          assert 0 < gain / cross["zero_delay_huber_loss"] < 0.005
+          assert gain > 3 * cross["loss_reduction_standard_error"]
+          assert min(cross["baseline_loss_reduction"], cross["optimized_loss_reduction"]) > 0
+          for name in ("openarm", "pm01"):
+              sync = robot("sync-crossfit", name)["torque_alignment"]
+              assert sync["delay_ms"] == 0 and sync["solver"] == "qr-svd"
           PYCODE
           run_experiment --acquisition rollout --actuator-scale 1 --fit-input raw --replay --estimate-arm \
             --raw-estimator periodic-fourier --raw-harmonics 14 --sample-count 801 --training-period-s 5.5 \
