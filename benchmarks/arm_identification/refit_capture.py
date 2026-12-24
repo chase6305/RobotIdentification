@@ -286,6 +286,8 @@ def main():
     huber.add_argument("--huber-auto", action="store_true")
     huber.add_argument("--huber-delta-nm", type=float)
     args = parser.parse_args()
+    if args.delay_solver is not None and args.search_torque_delay_ms is None:
+        parser.error("--delay-solver requires --search-torque-delay-ms")
     configure_native_threads(args.jobs)
     try:
         args.capture = args.capture.resolve(strict=True)

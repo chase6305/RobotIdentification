@@ -104,6 +104,13 @@ contracts; result status remains `candidate`.
   data, including with ridge. Returned weights belong to the last completed solve.
   When every Huber weight is unchanged, the next iterate reuses the current
   solution and factorization. It still counts toward the iteration limit.
+- `SolveWithQrReduction` is an opt-in variant for tall, unregularized problems.
+  It applies Householder reflectors to each weighted observation vector and
+  computes the SVD of the square triangular factor. This avoids forming the
+  tall matrix of left singular vectors. Residuals, Huber weights and degrees
+  of freedom still use the original observations. Rounding may affect rank
+  near a threshold or change the IRLS stopping iteration. Ridge fits and
+  problems with at least as many columns as rows use the usual solver.
 - Covariance uses the solve's retained singular directions, including augmented
   ridge rows. Ridge solves release the augmented decomposition workspace before
   final measured-data diagnostics, keeping only the covariance directions and

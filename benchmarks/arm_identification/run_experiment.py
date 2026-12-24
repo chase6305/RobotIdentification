@@ -274,6 +274,11 @@ def add_torque_alignment_arguments(parser):
         help=
         "estimate a signed torque delay within plus or minus BOUND milliseconds"
     )
+    parser.add_argument(
+        "--delay-solver",
+        choices=("svd", "qr-svd"),
+        help="solver for --search-torque-delay-ms only (default: svd). "
+        "qr-svd reduces tall systems before solving and can change rounding")
 
 
 def select_torque_alignment(args, directory, metadata, *, parallel=False):
@@ -290,6 +295,8 @@ def select_torque_alignment(args, directory, metadata, *, parallel=False):
         command = ("align", directory / "nominal.urdf", directory, bound,
                    args.raw_harmonics, args.raw_estimator, search_delta,
                    *actuator_options)
+        if args.delay_solver == "qr-svd":
+            command += ("--qr-svd",)
         if parallel:
             command += ("--jobs", 2)
         return run_cpp(args.executable, *command)
@@ -701,6 +708,8 @@ def main():
         default=1,
         help="maximum concurrent arm designs with --design-only (default: 1)")
     args = parser.parse_args()
+    if args.delay_solver is not None and args.search_torque_delay_ms is None:
+        parser.error("--delay-solver requires --search-torque-delay-ms")
     if args.jobs == 2 and not args.design_only:
         parser.error("--jobs 2 requires --design-only")
     configure_native_threads(args.jobs)

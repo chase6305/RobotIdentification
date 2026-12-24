@@ -206,6 +206,13 @@ struct IdentificationResult {
 
 [[nodiscard]] IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options = {});
 
+// Opt in to reducing a tall, unregularized weighted system by Householder
+// QR before each SVD. This retains the original rows for residuals and Huber
+// updates but changes floating-point rounding. Other shapes and ridge fits
+// follow Solve's usual path.
+[[nodiscard]] IdentificationResult SolveWithQrReduction(const RegressionProblem& problem,
+                                                        const SolverOptions& options = {});
+
 struct ValidationMetrics {
     double rmse{0.0};
     double mean_absolute_error{0.0};

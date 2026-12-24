@@ -25,6 +25,8 @@ The refit reads a saved capture and reruns preprocessing and fitting.
 Pass --repeat-capture DIRECTORY for each additional synchronized original capture.
 Use --jobs 2 with --design-only or --refit to process two arms concurrently (default: 1).
 For torque-delay search, --jobs 2 can evaluate two candidate delays concurrently.
+Add --delay-solver qr-svd with --search-torque-delay-ms to reduce tall systems
+before each candidate solve. The default svd preserves earlier rounding.
 
 PYTHON selects the base interpreter. ARM_IDENTIFICATION_BUILD_DIR selects the
 directory for the virtual environment and native build products.

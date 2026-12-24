@@ -683,7 +683,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
                          std::string_view method,
                          double huber_delta,
                          bool actuator_terms,
-                         bool parallel) {
+                         bool parallel,
+                         bool reduce_qr) {
     if (method != "periodic-fourier" && method != "periodic-fourier-huber")
         throw std::invalid_argument("torque delay search requires a periodic Fourier estimator");
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
@@ -705,6 +706,7 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         const auto states = arm_identification::ReconstructPeriodicFourier(raw, model, seconds);
         return basis.ReduceProblem(arm.BuildProblem(states));
     };
+    const auto solve = reduce_qr ? SolveWithQrReduction : Solve;
     constexpr int kSearchSteps = 20;
     constexpr int kCoarseStep = 5;
     std::size_t evaluations = 0;
@@ -713,8 +715,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
-        const auto fit_a = Solve(a, options);
-        const auto fit_b = Solve(b, options);
+        const auto fit_a = solve(a, options);
+        const auto fit_b = solve(b, options);
         if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count()) {
             if (require_valid) throw std::runtime_error("torque delay search lost identifiable directions");
             return std::numeric_limits<double>::infinity();
@@ -792,7 +794,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         }
     }
     std::cout << "{\"delay_ms\":" << (accepted ? best_delay_ms : 0.) << ",\"best_trial_delay_ms\":" << best_delay_ms
-              << ",\"tested_delays\":" << evaluations << ",\"baseline_samples\":" << baseline.time_seconds.size()
+              << (reduce_qr ? ",\"solver\":\"qr-svd\"" : "") << ",\"tested_delays\":" << evaluations
+              << ",\"baseline_samples\":" << baseline.time_seconds.size()
               << ",\"optimized_samples\":" << optimized.time_seconds.size()
               << ",\"zero_delay_huber_loss\":" << zero_loss << ",\"best_trial_huber_loss\":" << best_loss
               << ",\"minimum_relative_improvement\":" << kMinimumRelativeImprovement
@@ -862,15 +865,24 @@ int main(int argc, char** argv) {
             for (int index = first_drive_argument; index < argc; ++index)
                 drive_parameters.push_back(ParseNonnegative(argv[index], "drive parameter"));
             Fit(argv[2], argv[3], delta, drive_parameters, estimate_payload, estimate_physical_arm);
-        } else if (argc >= 8 && argc <= 11 && mode == "align") {
-            const bool parallel =
-                argc >= 10 && std::string_view(argv[argc - 2]) == "--jobs" && std::string_view(argv[argc - 1]) == "2";
-            const int count = argc - (parallel ? 2 : 0);
-            const bool actuators = count == 9 && std::string_view(argv[8]) == "actuators";
-            if (count != 8 && !actuators) throw std::invalid_argument("expected [actuators] [--jobs 2] for alignment");
+        } else if (argc >= 8 && mode == "align") {
+            bool parallel = false;
+            bool reduce_qr = false;
+            const bool actuators = argc >= 9 && std::string_view(argv[8]) == "actuators";
+            for (int i = actuators ? 9 : 8; i < argc; ++i) {
+                const std::string_view option = argv[i];
+                if (option == "--qr-svd" && !reduce_qr) {
+                    reduce_qr = true;
+                } else if (option == "--jobs" && !parallel && i + 1 < argc && std::string_view(argv[i + 1]) == "2") {
+                    parallel = true;
+                    ++i;
+                } else {
+                    throw std::invalid_argument("expected [actuators] [--qr-svd] [--jobs 2] for alignment");
+                }
+            }
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
-                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel);
+                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr);
         } else if (argc == 6 && mode == "preprocess-training") {
             ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
                             ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
@@ -885,7 +897,7 @@ int main(int argc, char** argv) {
                          "       arm_identification fit NOMINAL_URDF DIRECTORY HUBER_DELTA_NM_OR_AUTO "
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
-                         "HUBER_DELTA_NM [actuators] [--jobs 2]\n"
+                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--jobs 2]\n"
                          "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
                          "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "

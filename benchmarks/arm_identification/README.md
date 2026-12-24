@@ -197,6 +197,20 @@ A positive delay means that torque recorded at time `t` describes the arm at `t 
 
 Use `--search-torque-delay-ms 20` to search up to 20 ms in either direction. The search transfers each model between the two training trajectories and accepts a shift when the mean cross-trajectory Huber loss improves by at least 2% compared with zero delay. It fits the encoder harmonics once on up to 801 points per trajectory and checks up to 17 grid shifts. For an accepted interior shift, it can evaluate one candidate between grid points and keeps that candidate if the loss decreases. The final fit uses all available samples. The per-arm `torque_alignment` report includes the tested range, loss, and applied delay. A refit inherits that delay unless an alignment option is supplied.
 
+For a faster search on tall regression systems, add `--delay-solver qr-svd`.
+The default is `svd`. Both options require `--search-torque-delay-ms` when
+specified explicitly. The QR variant reduces the two weighted systems at
+each candidate before computing their singular values. It applies only to
+delay estimation. Final identification uses the usual solver at the chosen
+delay. The report records `torque_alignment.solver` for the QR variant.
+Rounding can affect close decisions and the exported parameters. Use the
+default to reproduce previous runs.
+
+```bash
+./scripts/run_arm_identification.sh --refit build/arms-delayed --jobs 2 \
+  --search-torque-delay-ms 20 --delay-solver qr-svd --output build/arms-delay-qr
+```
+
 ## Drive dynamics, whole-arm fit, and payload
 
 For a new acquisition, add `--actuator-scale 1` to test synthetic reflected rotor inertia and linear viscous friction. The plant uses per-joint armature `0.04 r kg·m²` and damping `(0.02 + 0.05 r) N·m·s/rad`, where `r` is each joint's URDF effort limit divided by the largest effort limit on that arm. The scale multiplies both terms. In this mode, `truth.mjb` contains the compiled MuJoCo plant. The fit adds columns for each joint's acceleration and velocity, and the report compares against a rigid-only model fitted to the same samples. The base-parameter rank determines which combinations can be identified. See the [MuJoCo joint model reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html#body-joint).

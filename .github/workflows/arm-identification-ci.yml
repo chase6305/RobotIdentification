@@ -130,15 +130,27 @@ jobs:
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --jobs 2 \
             --search-torque-delay-ms 20 --output build/arms-delay-both
           diff -qr build/arms-delay-searched build/arms-delay-both
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --jobs 2 \
+            --search-torque-delay-ms 20 --delay-solver qr-svd --output build/arms-delay-qr
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --robot openarm --jobs 2 \
             --search-torque-delay-ms 20 --output build/arms-delay-parallel
           diff -qr build/arms-delay-searched/openarm build/arms-delay-parallel/openarm
           python - <<'PYCODE'
           import json
           from pathlib import Path
-          def openarm(run):
-              return json.loads(Path(f"build/arms-delay-{run}/report.json").read_text())["robots"]["openarm"]
-          assert openarm("searched") == openarm("parallel")
+          def arms(run):
+              return json.loads(Path(f"build/arms-delay-{run}/report.json").read_text())["robots"]
+          searched = arms("searched")
+          assert searched["openarm"] == arms("parallel")["openarm"]
+          qr = arms("qr")
+          for name, arm in searched.items():
+              timing = qr[name]["torque_alignment"]
+              assert timing["solver"] == "qr-svd"
+              assert abs(timing["delay_ms"] - arm["torque_alignment"]["delay_ms"]) < 1e-6
+              assert timing["tested_delays"] == arm["torque_alignment"]["tested_delays"]
+              fit = qr[name]["fit"]["physical_arm_fit"]
+              assert abs(fit["holdout_rmse_nm"] - arm["fit"]["physical_arm_fit"]["holdout_rmse_nm"]) < 1e-6
+              assert fit["reloaded_mujoco_replay"]["complete_windows"] == 16
           PYCODE
           ./scripts/run_arm_identification.sh --refit build/arms-drive-raw \
             --search-torque-delay-ms 20 --output build/arms-delay-synchronous
