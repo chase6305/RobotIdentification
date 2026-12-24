@@ -20,8 +20,8 @@ import numpy as np
 from arm_models import ARMS
 from capture_io import read_motion, write_median_raw
 from run_experiment import (RAW_ESTIMATORS, add_torque_alignment_arguments,
-                            differentiation_metrics, fit_captured_arm,
-                            preprocess_training, print_summary,
+                            differentiation_metrics, export_arm_fit,
+                            fit_native_arm, preprocess_training, print_summary,
                             select_torque_alignment)
 
 _ARM_MODEL_FILES = ("nominal.urdf", "truth.urdf")
@@ -80,11 +80,10 @@ def collect_capture_dirs(primary_dir, repeat_paths, primary_report, arm_names):
     return capture_dirs
 
 
-def refit_arm(args, source_report, arm_name, output, capture_dirs):
+def stage_arm(source_report, arm_name, output, capture_dirs):
     arm_dirs = [capture_dir / arm_name for capture_dir in capture_dirs]
     primary_arm_dir = arm_dirs[0]
     arm_metadata = source_report["robots"][arm_name]
-    arm_report = dict(arm_metadata)
     output_dir = output / arm_name
     output_dir.mkdir()
 
@@ -106,6 +105,11 @@ def refit_arm(args, source_report, arm_name, output, capture_dirs):
     for filename in holdout_files:
         read_motion(output_dir / filename, joints, max_rows=3)
 
+
+def fit_training(args, source_report, arm_name, output, primary):
+    arm_report = dict(source_report["robots"][arm_name])
+    output_dir = output / arm_name
+    joints = arm_report["joint_names"]
     arm_report.setdefault(
         "torque_alignment",
         {"delay_ms": source_report.get("align_torque_ms", 0.0)})
@@ -120,12 +124,43 @@ def refit_arm(args, source_report, arm_name, output, capture_dirs):
             preprocessing[split].update(
                 differentiation_metrics(
                     read_motion(output_dir / filename, joints),
-                    read_motion(primary_arm_dir / filename, joints),
+                    read_motion(primary / arm_name / filename, joints),
                     len(joints)))
 
     arm_report["preprocessing"] = preprocessing
-    arm_report["fit"] = fit_captured_arm(args, output_dir, arm_metadata)
-    return arm_report
+    arm_report["fit"], drive = fit_native_arm(args, output_dir, arm_report)
+    return arm_report, drive
+
+
+def refit_arms(args, source_report, arm_names, output, capture_dirs):
+
+    def fit(name):
+        return fit_training(args, source_report, name, output, capture_dirs[0])
+
+    def finish(name, result):
+        arm_report, drive = result
+        export_arm_fit(args, output / name, arm_report, arm_report["fit"],
+                       drive)
+        return arm_report
+
+    robots = {}
+    if args.jobs == 1 or len(arm_names) == 1:
+        for name in arm_names:
+            stage_arm(source_report, name, output, capture_dirs)
+            robots[name] = finish(name, fit(name))
+        return robots
+
+    # Stage CSVs and export MuJoCo models on the main thread. Each native
+    # fit owns a separate directory. Join all workers before staging cleanup.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = {}
+        for name in arm_names:
+            stage_arm(source_report, name, output, capture_dirs)
+            pending[name] = pool.submit(fit, name)
+        for name, future in pending.items():
+            robots[name] = finish(name, future.result())
+    return robots
 
 
 def run(args):
@@ -193,10 +228,8 @@ def write_refit(args, source_report, arm_names, output, capture_dirs):
         huber_delta_nm=None if args.huber_auto else args.huber_delta_nm,
         estimate_arm=args.estimate_arm,
         estimate_payload=args.estimate_payload)
-    report["robots"] = {
-        name: refit_arm(args, source_report, name, output, capture_dirs)
-        for name in arm_names
-    }
+    report["robots"] = refit_arms(args, source_report, arm_names, output,
+                                  capture_dirs)
     if len(capture_dirs) > 1:
         report["training_capture_aggregation"] = {
             "method": "median",
@@ -219,6 +252,11 @@ def main():
                         required=True,
                         help="new refit directory")
     parser.add_argument("--robot", choices=("both", *ARMS), default="both")
+    parser.add_argument("--jobs",
+                        type=int,
+                        choices=(1, 2),
+                        default=1,
+                        help="maximum concurrent arm fits (default: 1)")
     parser.add_argument(
         "--repeat-capture",
         type=Path,
@@ -237,6 +275,10 @@ def main():
     huber.add_argument("--huber-auto", action="store_true")
     huber.add_argument("--huber-delta-nm", type=float)
     args = parser.parse_args()
+    if args.jobs == 2:
+        for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                    "MKL_NUM_THREADS"):
+            os.environ[key] = "1"
     try:
         args.capture = args.capture.resolve(strict=True)
         run(args)

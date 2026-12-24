@@ -49,14 +49,19 @@ jobs:
             run_experiment --output "build/arms-noisy-$seed" --seed "$seed"
           done
           python benchmarks/arm_identification/check_experiment.py build/arms-clean/report.json build/arms-noisy-*/report.json
-          ./scripts/run_arm_identification.sh --refit build/arms-noisy-11 \
-            --repeat-capture build/arms-noisy-29 --repeat-capture build/arms-noisy-47 \
-            --repeat-capture build/arms-noisy-71 --raw-estimator periodic-fourier \
-            --estimate-payload --output build/arms-repeat-median
+          refit_repeats() {
+            ./scripts/run_arm_identification.sh --refit build/arms-noisy-11 \
+              --repeat-capture build/arms-noisy-29 --repeat-capture build/arms-noisy-47 \
+              --repeat-capture build/arms-noisy-71 --raw-estimator periodic-fourier \
+              --estimate-payload "$@"
+          }
+          refit_repeats --output build/arms-repeat-median
+          refit_repeats --jobs 2 --output build/arms-repeat-parallel
+          diff -qr build/arms-repeat-median build/arms-repeat-parallel
           reject_repeat() {
             local expected="$1"
             shift
-            if ./scripts/run_arm_identification.sh --refit "$1" --repeat-capture "$2" \
+            if ./scripts/run_arm_identification.sh --refit "$1" --repeat-capture "$2" --jobs 2 \
                 --output build/arms-repeat-invalid >build/arms-repeat-invalid.log 2>&1; then
               return 1
             fi
@@ -147,11 +152,11 @@ jobs:
           python benchmarks/arm_identification/check_physical_arm.py \
             build/arms-drive-clean build/arms-drive-raw build/arms-physical-high-noise
           if ./scripts/run_arm_identification.sh --refit build/arms-drive-raw \
-              --raw-estimator local-cubic --raw-window 2 --output build/arms-refit; then
+              --jobs 2 --raw-estimator local-cubic --raw-window 2 --output build/arms-refit; then
             exit 1
           fi
           test ! -e build/arms-refit
-          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --output build/arms-refit
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 --output build/arms-refit
           for arm in pm01 openarm; do
             cmp "build/arms-drive-raw/$arm/train_optimized_raw.csv" "build/arms-refit/$arm/train_optimized_raw.csv"
             cmp "build/arms-drive-raw/$arm/holdout_predicted_physical_arm.csv" \

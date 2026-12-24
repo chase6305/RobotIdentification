@@ -154,11 +154,7 @@ def differentiation_metrics(estimated, measured, dof):
     return metrics
 
 
-def fit_captured_arm(args,
-                     directory,
-                     metadata,
-                     holdout=None,
-                     dense_holdout=None):
+def fit_native_arm(args, directory, metadata):
     nominal_path = directory / "nominal.urdf"
     joints = metadata["joint_names"]
     actuators = metadata.get("actuators")
@@ -178,6 +174,18 @@ def fit_captured_arm(args,
     huber = "auto" if args.huber_auto else args.huber_delta_nm
     fit = run_cpp(args.executable, "fit", nominal_path, directory, huber,
                   *options, *drive_options)
+    return fit, drive
+
+
+def export_arm_fit(args,
+                   directory,
+                   metadata,
+                   fit,
+                   drive,
+                   holdout=None,
+                   dense_holdout=None):
+    nominal_path = directory / "nominal.urdf"
+    joints = metadata["joint_names"]
     if args.estimate_payload or args.estimate_arm:
         if holdout is None:
             holdout = read_motion(directory / "holdout.csv", joints)
@@ -211,6 +219,16 @@ def fit_captured_arm(args,
                     "workspace_validation"] = validate_workspace(
                         truth, nominal_arm, identified, limits, effort)
     return fit
+
+
+def fit_captured_arm(args,
+                     directory,
+                     metadata,
+                     holdout=None,
+                     dense_holdout=None):
+    fit, drive = fit_native_arm(args, directory, metadata)
+    return export_arm_fit(args, directory, metadata, fit, drive, holdout,
+                          dense_holdout)
 
 
 def add_torque_alignment_arguments(parser):
