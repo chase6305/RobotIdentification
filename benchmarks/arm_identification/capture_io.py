@@ -83,6 +83,13 @@ def read_raw_blocks(path, header):
         yield samples
 
 
+def check_time_order(path, timestamps, previous_time):
+    if timestamps[0] <= previous_time or np.any(
+            timestamps[1:] <= timestamps[:-1]):
+        raise ValueError(
+            f"invalid motion samples in {path}: timestamps must increase")
+
+
 def _check_repeat_timestamps(path, rows, timestamps, rows_written):
     if rows is None:
         raise ValueError(
@@ -127,18 +134,22 @@ def write_median_raw(path, inputs, joints):
                     f"repeat capture {longer_path} has more samples than {primary_path} "
                     f"({rows_written} data rows)")
             timestamps = primary_rows[:, 0]
-            if timestamps[0] <= previous_time or np.any(
-                    timestamps[1:] <= timestamps[:-1]):
-                raise ValueError(f"invalid motion samples in {primary_path}")
+            check_time_order(primary_path, timestamps, previous_time)
             for repeat_path, samples in zip(repeat_paths, repeat_rows):
                 _check_repeat_timestamps(repeat_path, samples, timestamps,
                                          rows_written)
 
-            channels = np.stack(
-                [rows[:, 1:] for rows in (primary_rows, *repeat_rows)])
-            primary_rows[:, 1:] = np.median(channels,
-                                            axis=0,
-                                            overwrite_input=True)
+            if len(repeat_rows) == 1:
+                # Both samples are central, so no partition is needed.
+                np.mean((primary_rows[:, 1:], repeat_rows[0][:, 1:]),
+                        axis=0,
+                        out=primary_rows[:, 1:])
+            else:
+                channels = np.stack(
+                    [rows[:, 1:] for rows in (primary_rows, *repeat_rows)])
+                primary_rows[:, 1:] = np.median(channels,
+                                                axis=0,
+                                                overwrite_input=True)
             output.write("".join(
                 row_format % tuple(row) for row in primary_rows.tolist()))
             previous_time = timestamps[-1]

@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from capture_io import dataset_header, read_raw_blocks
+from capture_io import check_time_order, dataset_header, read_raw_blocks
 
 
 def read_report(capture):
@@ -28,12 +28,15 @@ def check_median(median_csv, inputs, joints):
     header = dataset_header(joints, ("q", "tau"))
     blocks = [read_raw_blocks(path, header) for path in (median_csv, *inputs)]
     checked = 0
+    previous_time = -np.inf
     for observed, *samples in zip_longest(*blocks):
         if observed is None or any(rows is None or rows.shape != observed.shape
                                    for rows in samples):
             raise ValueError(
                 f"length mismatch in {median_csv} after {checked} rows")
 
+        check_time_order(median_csv, observed[:, 0], previous_time)
+        previous_time = observed[-1, 0]
         for path, rows in zip(inputs, samples):
             if not np.array_equal(observed[:, 0], rows[:, 0]):
                 row = checked + np.argmax(observed[:, 0] != rows[:, 0]) + 1

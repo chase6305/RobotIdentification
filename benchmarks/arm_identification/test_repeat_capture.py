@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from capture_io import _MEDIAN_BLOCK_ROWS
+from capture_io import _MEDIAN_BLOCK_ROWS, write_median_raw
 from check_repeat_capture import check_copy, check_median
 
 
@@ -34,6 +34,24 @@ class RepeatCaptureTest(unittest.TestCase):
         with self.assertRaisesRegex(
                 ValueError, f"incorrect median .*data row {t + 1}, tau/j"):
             check_median(wrong, [first, second], ["j"])
+
+    def test_two_capture_writer(self):
+        t = _MEDIAN_BLOCK_ROWS
+        first = self.capture("first", -1, f"{t},-0,-5\n")
+        second = self.capture("second", 2, f"{t},-0,2\n")
+        expected = self.capture("expected", 0.5, f"{t},0,-1.5\n")
+        output = self.root / "output"
+        write_median_raw(output, [first, second], ["j"])
+        self.assertEqual(output.read_bytes(), expected.read_bytes())
+
+    def test_shared_timestamp_errors(self):
+        t = _MEDIAN_BLOCK_ROWS
+        for tail in (f"{t-1},1,0\n", f"{t+1},1,0\n{t},1,0\n"):
+            with self.subTest(tail=tail):
+                invalid = self.capture("invalid", 1, tail)
+                with self.assertRaisesRegex(ValueError,
+                                            "timestamps must increase"):
+                    check_median(invalid, [invalid, invalid], ["j"])
 
     def test_truncated_at_block_boundary(self):
         short = self.capture("short", 1)
