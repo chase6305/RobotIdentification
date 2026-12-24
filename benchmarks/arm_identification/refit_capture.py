@@ -3,11 +3,16 @@
 import argparse
 from contextlib import suppress
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+
+# The refit CLI only needs dynamics, including when it exports a model.
+if __name__ == "__main__":
+    os.environ.setdefault("MUJOCO_GL", "disable")
 
 import mujoco
 import numpy as np
