@@ -112,6 +112,10 @@ def make_noise(shape, seed, standard_deviation, outlier_amplitude):
         mask.sum()) if outlier_amplitude else 0
 
 
+class NativeUsageError(ValueError):
+    """The native executable rejected the command line."""
+
+
 def run_cpp(executable, *args):
     try:
         result = subprocess.run([str(executable), *map(str, args)],
@@ -121,7 +125,8 @@ def run_cpp(executable, *args):
     except subprocess.CalledProcessError as error:
         message = error.stderr.strip(
         ) or f"arm_identification exited {error.returncode}"
-        raise ValueError(f"{args[0]} {args[1]}: {message}") from error
+        exception = NativeUsageError if error.returncode == 2 else ValueError
+        raise exception(f"{args[0]} {args[1]}: {message}") from error
     return json.loads(result.stdout)
 
 
@@ -239,13 +244,26 @@ def select_torque_alignment(args, directory, metadata):
     return alignment
 
 
-def preprocess_training_split(args, directory, split, delay):
+def preprocess_training_files(executable, directory, size, method, delay=0.0):
+    try:
+        return run_cpp(executable, "preprocess-training", directory, size,
+                       method, delay)
+    except NativeUsageError:
+        # Older standalone builds only support one input at a time.
+        return {
+            split:
+                run_cpp(executable, "preprocess",
+                        directory / f"train_{split}_raw.csv",
+                        directory / f"train_{split}.csv", size, method, delay)
+            for split in ("baseline", "optimized")
+        }
+
+
+def preprocess_training(args, directory, delay):
     size = (args.raw_harmonics
             if args.raw_estimator in FOURIER_ESTIMATORS else args.raw_window)
-    return run_cpp(args.executable, "preprocess",
-                   directory / f"train_{split}_raw.csv",
-                   directory / f"train_{split}.csv", size, args.raw_estimator,
-                   delay)
+    return preprocess_training_files(args.executable, directory, size,
+                                     args.raw_estimator, delay)
 
 
 def run_arm(name, args):
@@ -360,10 +378,9 @@ def run_arm(name, args):
         alignment = select_torque_alignment(args, directory, result)
         result["torque_alignment"] = alignment
         delay = alignment["delay_ms"]
-        for split in ("baseline", "optimized"):
-            processed[split] = preprocess_training_split(
-                args, directory, split, delay)
-            if delay == 0.0:
+        processed = preprocess_training(args, directory, delay)
+        if delay == 0.0:
+            for split in ("baseline", "optimized"):
                 estimated = read_motion(directory / f"train_{split}.csv",
                                         arm.joints)
                 processed[split].update(

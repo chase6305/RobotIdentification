@@ -630,6 +630,16 @@ void ProcessRaw(
         std::cout << ",\"huber_delta_rad\":";
         WriteVector(huber_delta);
     }
+    std::cout << '}';
+}
+
+void ProcessTraining(const fs::path& directory, std::size_t size, std::string_view method, double delay_seconds) {
+    std::cout << "{\"baseline\":";
+    ProcessRaw((directory / "train_baseline_raw.csv").c_str(), (directory / "train_baseline.csv").c_str(), size, method,
+               delay_seconds);
+    std::cout << ",\"optimized\":";
+    ProcessRaw((directory / "train_optimized_raw.csv").c_str(), (directory / "train_optimized.csv").c_str(), size,
+               method, delay_seconds);
     std::cout << "}\n";
 }
 
@@ -830,10 +840,14 @@ int main(int argc, char** argv) {
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
                                 ParseNonnegative(argv[7], "Huber delta"), actuators);
+        } else if (argc == 6 && mode == "preprocess-training") {
+            ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
+                            ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
         } else if (argc >= 5 && argc <= 7 && mode == "preprocess") {
             ProcessRaw(argv[2], argv[3], ParseCount(argv[4], "raw estimator size"),
                        argc >= 6 ? argv[5] : "moving-average",
                        argc == 7 ? ParseFinite(argv[6], "torque delay in milliseconds") / 1000. : 0.);
+            std::cout << '\n';
         } else {
             std::cerr << "usage: arm_identification design NOMINAL_URDF DIRECTORY "
                          "[SAMPLES EVALUATIONS [TRAIN_PERIOD_S HOLDOUT_PERIOD_S] [actuators]]\n"
@@ -841,6 +855,8 @@ int main(int argc, char** argv) {
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
                          "HUBER_DELTA_NM [actuators]\n"
+                         "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
+                         "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "
                          "[METHOD [TORQUE_DELAY_MS]]\n";
             return 2;

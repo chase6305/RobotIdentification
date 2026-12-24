@@ -21,7 +21,7 @@ from arm_models import ARMS
 from capture_io import read_motion, write_median_raw
 from run_experiment import (RAW_ESTIMATORS, add_torque_alignment_arguments,
                             differentiation_metrics, fit_captured_arm,
-                            preprocess_training_split, print_summary,
+                            preprocess_training, print_summary,
                             select_torque_alignment)
 
 _ARM_MODEL_FILES = ("nominal.urdf", "truth.urdf")
@@ -113,17 +113,14 @@ def refit_arm(args, source_report, arm_name, output, capture_dirs):
     arm_report["torque_alignment"] = alignment
     delay_ms = alignment["delay_ms"]
 
-    preprocessing = {}
-    for split in _TRAINING_SPLITS:
-        split_metrics = preprocess_training_split(args, output_dir, split,
-                                                  delay_ms)
-        if source_report["fit_input"] == "simulator" and delay_ms == 0.0:
+    preprocessing = preprocess_training(args, output_dir, delay_ms)
+    if source_report["fit_input"] == "simulator" and delay_ms == 0.0:
+        for split in _TRAINING_SPLITS:
             filename = f"train_{split}.csv"
             measured = read_motion(primary_arm_dir / filename, joints)
             estimated = read_motion(output_dir / filename, joints)
-            split_metrics.update(
+            preprocessing[split].update(
                 differentiation_metrics(estimated, measured, len(joints)))
-        preprocessing[split] = split_metrics
 
     arm_report["preprocessing"] = preprocessing
     arm_report["fit"] = fit_captured_arm(args, output_dir, arm_metadata)

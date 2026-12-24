@@ -79,6 +79,8 @@ Refit uses the saved arm models and recorded CSVs. The acquisition settings, Hub
 ./scripts/run_arm_identification.sh --refit build/arms-demo --summary --output build/arms-demo-refit
 ```
 
+The refit command skips loading the graphics backend by default and respects an explicit `MUJOCO_GL` setting. It preprocesses the baseline and optimized trajectories sequentially in one native process per arm. Older executables that only support the single-file `preprocess` command still work.
+
 For a native fit with validation metrics, pass `--no-estimate-arm --no-estimate-payload`. The refit runs forward replay when the capture includes `holdout_dense.csv`.
 
 The `arm-identification-demo` artifact from a successful CI run includes the URDFs and CSV inputs required to refit both arms. Extract it so `report.json`, `pm01/`, and `openarm/` are directly inside `build/arms-from-ci/`, then run the command below. [Arm identification workflow runs](https://github.com/chase6305/RobotIdentification/actions/workflows/arm-identification-ci.yml)
