@@ -117,10 +117,11 @@ def refit_arm(args, source_report, arm_name, output, capture_dirs):
     if source_report["fit_input"] == "simulator" and delay_ms == 0.0:
         for split in _TRAINING_SPLITS:
             filename = f"train_{split}.csv"
-            measured = read_motion(primary_arm_dir / filename, joints)
-            estimated = read_motion(output_dir / filename, joints)
             preprocessing[split].update(
-                differentiation_metrics(estimated, measured, len(joints)))
+                differentiation_metrics(
+                    read_motion(output_dir / filename, joints),
+                    read_motion(primary_arm_dir / filename, joints),
+                    len(joints)))
 
     arm_report["preprocessing"] = preprocessing
     arm_report["fit"] = fit_captured_arm(args, output_dir, arm_metadata)

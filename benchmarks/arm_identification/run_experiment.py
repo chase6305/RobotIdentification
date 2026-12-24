@@ -131,16 +131,27 @@ def run_cpp(executable, *args):
 
 
 def differentiation_metrics(estimated, measured, dof):
-    indices = np.searchsorted(measured[:, 0], estimated[:, 0])
-    if np.any(indices == len(measured)) or not np.array_equal(
-            estimated[:, 0], measured[indices, 0]):
-        raise ValueError("raw and processed dataset timestamps do not align")
-    error = estimated[:, 1:1 + 3 * dof] - measured[indices, 1:1 + 3 * dof]
-    return {
-        name: float(np.sqrt(np.mean(group**2))) for name, group in zip((
-            "position_rmse_rad", "velocity_rmse_rad_s",
-            "acceleration_rmse_rad_s2"), np.split(error, 3, axis=1))
-    }
+    # Fourier keeps the full trace. Centered estimators trim both ends equally.
+    trim = (len(measured) - len(estimated)) // 2
+    rows = slice(trim, trim + len(estimated))
+    if not np.array_equal(estimated[:, 0], measured[rows, 0]):
+        rows = np.searchsorted(measured[:, 0], estimated[:, 0])
+        if np.any(rows == len(measured)) or not np.array_equal(
+                estimated[:, 0], measured[rows, 0]):
+            raise ValueError(
+                "raw and processed dataset timestamps do not align")
+
+    metrics = {}
+    error = np.empty((len(estimated), dof),
+                     dtype=np.result_type(estimated, measured))
+    for index, name in enumerate(("position_rmse_rad", "velocity_rmse_rad_s",
+                                  "acceleration_rmse_rad_s2")):
+        start = 1 + index * dof
+        columns = slice(start, start + dof)
+        np.subtract(estimated[:, columns], measured[rows, columns], out=error)
+        np.square(error, out=error)
+        metrics[name] = float(np.sqrt(np.mean(error)))
+    return metrics
 
 
 def fit_captured_arm(args,

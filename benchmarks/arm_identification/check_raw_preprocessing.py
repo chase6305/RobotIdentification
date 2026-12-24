@@ -8,6 +8,10 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
+
+from run_experiment import differentiation_metrics
+
 TIMESTAMPS = (0.0, 0.025, 0.069, 0.102, 0.16, 0.192, 0.244, 0.287, 0.301)
 
 
@@ -70,6 +74,29 @@ def periodic_fixture(timestamps):
     return raw, expected
 
 
+def check_differentiation_metrics():
+    measured = np.arange(63, dtype=float).reshape(7, 9)
+    measured.setflags(write=False)
+    expected = {
+        "position_rmse_rad": 1.,
+        "velocity_rmse_rad_s": 2.,
+        "acceleration_rmse_rad_s2": 3.,
+    }
+    for rows in (slice(None), slice(1, -1), [0, 3, 5]):
+        estimated = measured[rows] + [0, -1, 1, 2, -2, -3, 3, 5, 6]
+        estimated.setflags(write=False)
+        if differentiation_metrics(estimated, measured, 2) != expected:
+            raise ValueError("incorrect differentiation errors")
+    for timestamp in (1., measured[-1, 0] + 1.):
+        shifted = measured.copy()
+        shifted[-1, 0] = timestamp
+        try:
+            differentiation_metrics(shifted, measured, 2)
+        except ValueError:
+            continue
+        raise ValueError("accepted a timestamp absent from the reference")
+
+
 def check_training_pair(executable):
     """The combined invocation must match both standalone fits exactly."""
     with tempfile.TemporaryDirectory() as temporary:
@@ -103,6 +130,7 @@ def check_training_pair(executable):
 
 
 def check(executable):
+    check_differentiation_metrics()
     check_training_pair(executable)
     rows = [(time, 2.0 + 0.4 * time - 0.7 * time**2 + 0.9 * time**3, 0.5 - time)
             for time in TIMESTAMPS]
