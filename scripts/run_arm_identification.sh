@@ -24,6 +24,7 @@ Use a new output directory for each experiment. The demo creates one by default.
 The refit reads a saved capture and reruns preprocessing and fitting.
 Pass --repeat-capture DIRECTORY for each additional synchronized original capture.
 Use --jobs 2 with --design-only or --refit to process two arms concurrently (default: 1).
+On a single-arm refit, --jobs 2 can parallelize the two solves in a torque-delay search.
 
 PYTHON selects the base interpreter. ARM_IDENTIFICATION_BUILD_DIR selects the
 directory for the virtual environment and native build products.

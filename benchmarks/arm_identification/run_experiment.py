@@ -263,7 +263,7 @@ def add_torque_alignment_arguments(parser):
     )
 
 
-def select_torque_alignment(args, directory, metadata):
+def select_torque_alignment(args, directory, metadata, *, parallel=False):
     if args.search_torque_delay_ms is not None:
         bound = args.search_torque_delay_ms
         if not math.isfinite(
@@ -274,9 +274,16 @@ def select_torque_alignment(args, directory, metadata):
             )
         actuator_options = ["actuators"] if metadata.get("actuators") else []
         search_delta = 0.06 if args.huber_auto else args.huber_delta_nm
-        return run_cpp(args.executable, "align", directory / "nominal.urdf",
-                       directory, bound, args.raw_harmonics, args.raw_estimator,
-                       search_delta, *actuator_options)
+        command = ("align", directory / "nominal.urdf", directory, bound,
+                   args.raw_harmonics, args.raw_estimator, search_delta,
+                   *actuator_options)
+        if parallel:
+            try:
+                return run_cpp(args.executable, *command, "--jobs", 2)
+            except NativeUsageError:
+                # Older standalone builds only accept the serial alignment command.
+                pass
+        return run_cpp(args.executable, *command)
     if args.align_torque_ms is not None:
         alignment = {"delay_ms": args.align_torque_ms}
     else:

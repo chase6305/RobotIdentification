@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -679,7 +680,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
                          std::size_t harmonics,
                          std::string_view method,
                          double huber_delta,
-                         bool actuator_terms) {
+                         bool actuator_terms,
+                         bool parallel) {
     if (method != "periodic-fourier" && method != "periodic-fourier-huber")
         throw std::invalid_argument("torque delay search requires a periodic Fourier estimator");
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
@@ -710,8 +712,12 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
+        // Each trajectory has its own IRLS workspace. Join before transferring
+        // either solution or advancing the deterministic delay search.
+        std::future<IdentificationResult> pending;
+        if (parallel) pending = std::async(std::launch::async, [&b, &options] { return Solve(b, options); });
         const auto fit_a = Solve(a, options);
-        const auto fit_b = Solve(b, options);
+        const auto fit_b = parallel ? pending.get() : Solve(b, options);
         if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count()) {
             if (require_valid) throw std::runtime_error("torque delay search lost identifiable directions");
             return std::numeric_limits<double>::infinity();
@@ -841,12 +847,15 @@ int main(int argc, char** argv) {
             for (int index = first_drive_argument; index < argc; ++index)
                 drive_parameters.push_back(ParseNonnegative(argv[index], "drive parameter"));
             Fit(argv[2], argv[3], delta, drive_parameters, estimate_payload, estimate_physical_arm);
-        } else if ((argc == 8 || argc == 9) && mode == "align") {
-            const bool actuators = argc == 9 && std::string_view(argv[8]) == "actuators";
-            if (argc == 9 && !actuators) throw std::invalid_argument("expected actuators as the final alignment flag");
+        } else if (argc >= 8 && argc <= 11 && mode == "align") {
+            const bool parallel =
+                argc >= 10 && std::string_view(argv[argc - 2]) == "--jobs" && std::string_view(argv[argc - 1]) == "2";
+            const int count = argc - (parallel ? 2 : 0);
+            const bool actuators = count == 9 && std::string_view(argv[8]) == "actuators";
+            if (count != 8 && !actuators) throw std::invalid_argument("expected [actuators] [--jobs 2] for alignment");
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
-                                ParseNonnegative(argv[7], "Huber delta"), actuators);
+                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel);
         } else if (argc == 6 && mode == "preprocess-training") {
             ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
                             ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
@@ -861,7 +870,7 @@ int main(int argc, char** argv) {
                          "       arm_identification fit NOMINAL_URDF DIRECTORY HUBER_DELTA_NM_OR_AUTO "
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
-                         "HUBER_DELTA_NM [actuators]\n"
+                         "HUBER_DELTA_NM [actuators] [--jobs 2]\n"
                          "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
                          "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "

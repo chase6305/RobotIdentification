@@ -104,14 +104,18 @@ def stage_arm(source_report, arm_name, output, capture_dirs):
         read_motion(output_dir / filename, joints, max_rows=3)
 
 
-def fit_training(args, source_report, arm_name, output, primary):
+def fit_training(args, source_report, arm_name, output, primary,
+                 parallel_alignment):
     arm_report = dict(source_report["robots"][arm_name])
     output_dir = output / arm_name
     joints = arm_report["joint_names"]
     arm_report.setdefault(
         "torque_alignment",
         {"delay_ms": source_report.get("align_torque_ms", 0.0)})
-    alignment = select_torque_alignment(args, output_dir, arm_report)
+    alignment = select_torque_alignment(args,
+                                        output_dir,
+                                        arm_report,
+                                        parallel=parallel_alignment)
     arm_report["torque_alignment"] = alignment
     delay_ms = alignment["delay_ms"]
 
@@ -133,7 +137,10 @@ def fit_training(args, source_report, arm_name, output, primary):
 def refit_arms(args, source_report, arm_names, output, capture_dirs):
 
     def fit(name):
-        return fit_training(args, source_report, name, output, capture_dirs[0])
+        # Spend the second job inside a single search only when no other arm runs.
+        parallel_alignment = args.jobs == 2 and len(arm_names) == 1
+        return fit_training(args, source_report, name, output, capture_dirs[0],
+                            parallel_alignment)
 
     def finish(name, result):
         arm_report, drive = result
@@ -239,11 +246,12 @@ def main():
                         required=True,
                         help="new refit directory")
     parser.add_argument("--robot", choices=("both", *ARMS), default="both")
-    parser.add_argument("--jobs",
-                        type=int,
-                        choices=(1, 2),
-                        default=1,
-                        help="maximum concurrent arm fits (default: 1)")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="concurrent arm fits or single-arm delay solves (default: 1)")
     parser.add_argument(
         "--repeat-capture",
         type=Path,

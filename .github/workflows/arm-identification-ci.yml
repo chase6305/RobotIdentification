@@ -128,6 +128,16 @@ jobs:
             --align-torque-ms 8.3 --output build/arms-delay-aligned
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque \
             --search-torque-delay-ms 20 --output build/arms-delay-searched
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --robot openarm --jobs 2 \
+            --search-torque-delay-ms 20 --output build/arms-delay-parallel
+          diff -qr build/arms-delay-searched/openarm build/arms-delay-parallel/openarm
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          def openarm(run):
+              return json.loads(Path(f"build/arms-delay-{run}/report.json").read_text())["robots"]["openarm"]
+          assert openarm("searched") == openarm("parallel")
+          PYCODE
           ./scripts/run_arm_identification.sh --refit build/arms-drive-raw \
             --search-torque-delay-ms 20 --output build/arms-delay-synchronous
           python benchmarks/arm_identification/check_delay.py build/arms-delayed-torque build/arms-delay-aligned \

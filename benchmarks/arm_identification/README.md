@@ -84,7 +84,7 @@ Refit uses the saved arm models and recorded CSVs. The acquisition settings, Hub
 ./scripts/run_arm_identification.sh --refit build/arms-demo --summary --output build/arms-demo-refit
 ```
 
-Refits process one arm at a time by default. Add `--jobs 2` to a dual-arm refit to overlap native preprocessing, torque alignment and fitting. Each fit runs in its own arm directory with one OpenMP and BLAS thread. Preparing inputs and exporting MuJoCo models remain on the main thread. Two simultaneous fits can require more memory, especially with dense replay. Use `--jobs 1` for serial execution. A single-arm selection always runs serially.
+Refits process one arm at a time by default. Add `--jobs 2` to a dual-arm refit to overlap native preprocessing, torque alignment and fitting. Each fit runs in its own arm directory with one OpenMP and BLAS thread. Preparing inputs and exporting MuJoCo models remain on the main thread. Two simultaneous fits can require more memory, especially with dense replay. Use `--jobs 1` for serial execution. For a single arm with `--search-torque-delay-ms`, `--jobs 2` solves the baseline and optimized training regressions concurrently at each candidate delay. The search still visits delays in the same order. With two arms, each arm uses serial solves to keep the total at two jobs. Older executables fall back to serial alignment.
 
 The refit command skips loading the graphics backend by default and respects an explicit `MUJOCO_GL` setting. It preprocesses the baseline and optimized trajectories sequentially in one native process per arm. Older executables that only support the single-file `preprocess` command still work.
 
