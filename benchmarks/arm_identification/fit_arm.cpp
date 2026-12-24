@@ -170,15 +170,16 @@ void WriteMotion(const HarmonicTrajectory& trajectory,
     const double period = duration / (sample_count - 1);
     const auto validation = ValidateExcitationTrajectory(trajectory, limits, duration, period);
     if (!validation.passed) throw std::runtime_error(path.string() + ": " + validation.reason);
-    Dataset dataset{names, {}};
-    dataset.samples.reserve(sample_count);
-    for (std::size_t index = 0; index < sample_count; ++index) {
-        const double time = duration * index / (sample_count - 1);
-        auto motion = trajectory.Evaluate(time);
-        dataset.samples.push_back({time, std::move(motion.position), std::move(motion.velocity),
-                                   std::move(motion.acceleration), Eigen::VectorXd::Zero(names.size())});
-    }
-    WriteDatasetCsv(dataset, path.string());
+    ExcitationSample motion;
+    const auto generate = [&](std::size_t index, Sample& sample) {
+        sample.time_seconds = duration * index / (sample_count - 1);
+        trajectory.EvaluateInto(sample.time_seconds, motion);
+        sample.position = motion.position;
+        sample.velocity = motion.velocity;
+        sample.acceleration = motion.acceleration;
+        sample.torque.setZero(names.size());
+    };
+    WriteGeneratedDatasetCsv(names, sample_count, generate, path.string());
 }
 
 void WriteQuality(const ExcitationDesignQuality& quality) {

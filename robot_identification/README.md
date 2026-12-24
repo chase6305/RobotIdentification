@@ -74,6 +74,13 @@ invariants; processed imports retain final dataset validation. Raw imports need 
 and processed imports need at least one.
 The streaming `dataset_inspect` tool requires at least three samples in either format.
 
+`WriteGeneratedDatasetCsv` accepts joint names, a row count, a callback and an
+output path. The callback fills a reusable `Sample` for each zero-based index.
+Populate the timestamp and all four vectors on every call. The writer checks
+each row against the same rules as `Dataset::Validate` before writing it.
+A generator or I/O failure can leave a partial file. Use a staging directory
+when the output must appear only after the entire run succeeds.
+
 Raw imports use growing column chunks and release each consumed field while
 assembling owning outputs. Final storage still scales with sample/joint count.
 Both writers buffer numeric output in fixed 16 KiB scratch. Round-to-nearest

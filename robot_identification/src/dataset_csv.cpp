@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "data_validation.h"
 #include "name_validation.h"
 #include "robot_identification/identification.h"
 
@@ -324,6 +325,33 @@ private:
     double previous_time_{-std::numeric_limits<double>::infinity()};
 };
 
+template <typename SampleAt>
+void WriteProcessedCsv(const std::vector<std::string>& names,
+                       std::size_t count,
+                       const std::string& path,
+                       SampleAt sample_at) {
+    auto output = OpenCsvOutput(path, names, {"q/", "dq/", "ddq/", "tau/"}, "dataset");
+    try {
+        CsvNumericOutput numeric(output);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& sample = sample_at(i);
+            numeric.WriteNumber(sample.time_seconds);
+            for (const auto* values : {&sample.position, &sample.velocity, &sample.acceleration, &sample.torque}) {
+                for (Eigen::Index index = 0; index < values->size(); ++index) {
+                    numeric.WriteSeparator(',');
+                    numeric.WriteNumber((*values)[index]);
+                }
+            }
+            numeric.WriteSeparator('\n');
+        }
+        numeric.Flush();
+    } catch (const CsvOutputFailure&) {
+        // Report the failure through the existing close check below.
+    }
+    output.close();
+    if (!output) throw std::runtime_error("failed while writing dataset: " + path);
+}
+
 }  // namespace
 
 void WriteRawDatasetCsv(const RawDataset& dataset, const std::string& path) {
@@ -414,25 +442,28 @@ RawDataset ReadRawDatasetCsv(const std::string& path) {
 void WriteDatasetCsv(const Dataset& dataset, const std::string& path) {
     std::string reason;
     if (!dataset.Validate(&reason)) throw std::invalid_argument("invalid dataset: " + reason);
-    auto output = OpenCsvOutput(path, dataset.joint_names, {"q/", "dq/", "ddq/", "tau/"}, "dataset");
-    try {
-        CsvNumericOutput numeric(output);
-        for (const auto& sample : dataset.samples) {
-            numeric.WriteNumber(sample.time_seconds);
-            for (const auto* values : {&sample.position, &sample.velocity, &sample.acceleration, &sample.torque}) {
-                for (Eigen::Index index = 0; index < values->size(); ++index) {
-                    numeric.WriteSeparator(',');
-                    numeric.WriteNumber((*values)[index]);
-                }
-            }
-            numeric.WriteSeparator('\n');
-        }
-        numeric.Flush();
-    } catch (const CsvOutputFailure&) {
-        // Report the failure through the existing close check below.
+    WriteProcessedCsv(dataset.joint_names, dataset.samples.size(), path,
+                      [&](std::size_t i) -> const Sample& { return dataset.samples[i]; });
+}
+
+void WriteGeneratedDatasetCsv(const std::vector<std::string>& joint_names,
+                              std::size_t sample_count,
+                              const std::function<void(std::size_t, Sample&)>& generate,
+                              const std::string& path) {
+    if (!detail::HasUniqueNonemptyNames(joint_names) || !sample_count || !generate) {
+        throw std::invalid_argument("expected unique non-empty joint names, a positive sample count and a generator");
     }
-    output.close();
-    if (!output) throw std::runtime_error("failed while writing dataset: " + path);
+    Sample sample;
+    double previous = -std::numeric_limits<double>::infinity();
+    std::string reason;
+    WriteProcessedCsv(joint_names, sample_count, path, [&](std::size_t i) -> const Sample& {
+        generate(i, sample);
+        if (!detail::ValidateSample(sample, joint_names.size(), previous, &reason)) {
+            throw std::invalid_argument("invalid generated sample " + std::to_string(i) + ": " + reason);
+        }
+        previous = sample.time_seconds;
+        return sample;
+    });
 }
 
 Dataset ReadDatasetCsv(const std::string& path) {

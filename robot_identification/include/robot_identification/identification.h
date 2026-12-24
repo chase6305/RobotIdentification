@@ -37,6 +37,13 @@ struct RawDataset {
 // Portable processed dataset format:
 // time_s,q/<joint>...,dq/<joint>...,ddq/<joint>...,tau/<joint>...
 void WriteDatasetCsv(const Dataset& dataset, const std::string& path);
+// Stream generated rows without storing the complete dataset. The callback
+// fills the same Sample for each zero-based index. Each row is checked before
+// writing. A failure after opening the file may leave partial output.
+void WriteGeneratedDatasetCsv(const std::vector<std::string>& joint_names,
+                              std::size_t sample_count,
+                              const std::function<void(std::size_t, Sample&)>& generate,
+                              const std::string& path);
 [[nodiscard]] Dataset ReadDatasetCsv(const std::string& path);
 // Raw recorder format: time_s,q/<joint>...,tau/<joint>...
 void WriteRawDatasetCsv(const RawDataset& dataset, const std::string& path);
