@@ -17,7 +17,8 @@ import numpy as np
 from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
                         export_identified_arm, export_payload, extract_arm,
                         flange_box_pose, payload_reference_errors, write_urdf)
-from capture_io import dataset_header, read_motion, write_dataset, write_raw
+from capture_io import (dataset_header, read_motion, read_replay_windows,
+                        replay_slices, write_dataset, write_raw)
 from simulation import (ArmDynamics, harmonic_states, inverse_dynamics, rollout,
                         validate_workspace)
 
@@ -187,15 +188,25 @@ def export_arm_fit(args,
     nominal_path = directory / "nominal.urdf"
     joints = metadata["joint_names"]
     if args.estimate_payload or args.estimate_arm:
+        windows = None
         if holdout is None:
             holdout = read_motion(directory / "holdout.csv", joints)
             dense_path = directory / "holdout_dense.csv"
             if dense_path.is_file():
-                # Payload-only exports use the trace to recover its time step.
-                max_rows = None if args.estimate_arm else 3
-                dense_holdout = read_motion(dense_path,
-                                            joints,
-                                            max_rows=max_rows)
+                if args.estimate_arm:
+                    replay = fit["replay"]["physical_arm"]
+                    windows = read_replay_windows(dense_path, joints,
+                                                  replay["windows"],
+                                                  replay["window_seconds"])
+                    dense_holdout = windows[0]
+                else:
+                    # Payload-only exports need just the integration step.
+                    dense_holdout = read_motion(dense_path, joints, max_rows=3)
+        elif args.estimate_arm and dense_holdout is not None:
+            replay = fit["replay"]["physical_arm"]
+            spans = replay_slices(dense_holdout[:, 0], replay["windows"],
+                                  replay["window_seconds"])
+            windows = [dense_holdout[span] for span in spans]
         nominal = ET.parse(nominal_path).getroot()
         effort = np.asarray(metadata["joint_effort_limits_nm"])
         if args.estimate_payload:
@@ -209,7 +220,7 @@ def export_arm_fit(args,
                                effort)
         if args.estimate_arm:
             identified = export_identified_arm(fit, nominal, directory, joints,
-                                               holdout, dense_holdout)
+                                               holdout, windows)
             limits = metadata["design"].get("kinematic_limits")
             if limits is not None:
                 truth = ArmDynamics.from_urdf(directory / "truth.urdf", joints,

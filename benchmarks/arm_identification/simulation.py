@@ -202,48 +202,40 @@ def configure_integrator(model, step_seconds):
     model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_EULERDAMP)
 
 
-def replay_windows(plant, dense, window_count, window_seconds):
+def replay_windows(plant, windows, window_seconds):
     """Re-integrate a reloaded model under the recorded holdout torques."""
-    time = dense[:, 0]
-    last_start = int(np.searchsorted(time, time[-1] - window_seconds)) - 1
-    if (window_seconds <= 0.0 or last_start < 0 or
-            not 1 <= window_count <= last_start + 1):
-        raise ValueError(
-            "dense holdout cannot provide the requested replay windows")
-    positions, velocities, _, torques = np.split(dense[:, 1:], 4, axis=1)
-    dt = time[1] - time[0]
-    if not np.allclose(np.diff(time), dt, rtol=0.0, atol=1e-12):
-        raise ValueError("MuJoCo replay requires a uniform integration grid")
+    window_count = len(windows)
+    dt = windows[0][1, 0] - windows[0][0, 0]
     model = plant.model
     configure_integrator(model, dt)
     limits = model.jnt_range[model.dof_jntid[plant.dofs]]
     data = mujoco.MjData(model)
+    warning_counts = data.warning.number
+    lower, upper = limits.T
     complete = 0
     squared_error = 0.0
     terms = 0
     maximum_final_error = 0.0
-    for window in range(window_count):
-        start = window * last_start // max(1, window_count - 1)
-        end = int(np.searchsorted(time, time[start] + window_seconds))
+    for samples in windows:
+        positions, velocities, _, torques = np.split(samples[:, 1:], 4, axis=1)
         mujoco.mj_resetData(model, data)
-        data.qpos[plant.positions] = positions[start]
-        data.qvel[plant.dofs] = velocities[start]
+        data.qpos[plant.positions] = positions[0]
+        data.qvel[plant.dofs] = velocities[0]
         window_error = 0.0
-        for index in range(start, end):
+        for index in range(len(samples) - 1):
             data.qfrc_applied[plant.dofs] = torques[index]
             mujoco.mj_step(model, data)
             position = data.qpos[plant.positions]
-            if (data.nefc or data.warning.number.any() or
-                    not np.isfinite(position).all() or
-                    np.any(position < limits[:, 0]) or
-                    np.any(position > limits[:, 1])):
+            if (data.nefc or warning_counts.any() or
+                    not (np.isfinite(position) & (position >= lower) &
+                         (position <= upper)).all()):
                 break
             error = position - positions[index + 1]
             window_error += np.dot(error, error)
         else:
             complete += 1
             squared_error += window_error
-            terms += (end - start) * positions.shape[1]
+            terms += (len(samples) - 1) * positions.shape[1]
             maximum_final_error = max(maximum_final_error,
                                       float(np.max(np.abs(error))))
     all_complete = complete == window_count

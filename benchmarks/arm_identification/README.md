@@ -83,7 +83,7 @@ Refits process one arm at a time by default. Add `--jobs 2` to a dual-arm refit 
 
 The refit command skips loading the graphics backend by default and respects an explicit `MUJOCO_GL` setting. It preprocesses the baseline and optimized trajectories sequentially in one native process per arm. Older executables that only support the single-file `preprocess` command still work.
 
-For a native fit with validation metrics, pass `--no-estimate-arm --no-estimate-payload`. The refit runs forward replay when the capture includes `holdout_dense.csv`.
+For a native fit with validation metrics, pass `--no-estimate-arm --no-estimate-payload`. The refit runs forward replay when the capture includes `holdout_dense.csv`. The native fit validates the entire trace. For physical arm exports, Python checks the time grid of the full trace and reloads joint values only for the windows replayed in MuJoCo.
 
 The `arm-identification-demo` artifact from a successful CI run includes the URDFs and CSV inputs required to refit both arms. Extract it so `report.json`, `pm01/`, and `openarm/` are directly inside `build/arms-from-ci/`, then run the command below. [Arm identification workflow runs](https://github.com/chase6305/RobotIdentification/actions/workflows/arm-identification-ci.yml)
 

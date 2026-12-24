@@ -1,7 +1,7 @@
 """Read and write the processed and recorder-format arm CSV files."""
 
 import csv
-from itertools import zip_longest
+from itertools import compress, zip_longest
 import warnings
 
 import numpy as np
@@ -31,6 +31,58 @@ def read_motion(path, joints, *, max_rows=None):
             not np.all(np.diff(motion[:, 0]) > 0)):
         raise ValueError(f"invalid motion samples in {path}")
     return motion
+
+
+def replay_slices(time, window_count, window_seconds):
+    """Return the same inclusive endpoints as the native holdout replay."""
+    if len(time) < 3 or not np.isfinite(time).all() or time[1] <= time[0]:
+        raise ValueError("invalid dense holdout timestamps")
+    dt = time[1] - time[0]
+    steps = np.diff(time)
+    if np.any(steps <= 0.) or not np.allclose(steps, dt, rtol=0.0, atol=1e-12):
+        raise ValueError("MuJoCo replay requires a uniform integration grid")
+    last_start = int(np.searchsorted(time, time[-1] - window_seconds)) - 1
+    if (window_seconds <= 0.0 or last_start < 0 or
+            not 1 <= window_count <= last_start + 1):
+        raise ValueError(
+            "dense holdout cannot provide the requested replay windows")
+    spans = []
+    for window in range(window_count):
+        start = window * last_start // max(1, window_count - 1)
+        end = int(np.searchsorted(time, time[start] + window_seconds))
+        if end <= start or end >= len(time):
+            raise ValueError(
+                "dense holdout does not cover the requested window")
+        spans.append(slice(start, end + 1))
+    return spans
+
+
+def read_replay_windows(path, joints, window_count, window_seconds):
+    """Reload replay rows after the native fit has validated the entire CSV."""
+    header = dataset_header(joints)
+    with path.open(newline="", encoding="utf-8") as stream:
+        _check_header(stream, path, header)
+        position = stream.tell()
+        time = np.fromiter((float(line.partition(",")[0])
+                            for line in stream
+                            if not line.isspace()),
+                           dtype=float)
+        spans = replay_slices(time, window_count, window_seconds)
+        # Short captures can share samples between adjacent windows.
+        keep = np.zeros(len(time), dtype=bool)
+        for span in spans:
+            keep[span] = True
+        stream.seek(position)
+        rows = compress((line for line in stream if not line.isspace()), keep)
+        samples = np.loadtxt(rows, delimiter=",", ndmin=2)
+    if (samples.shape[1] != len(header) or not np.isfinite(samples).all() or
+            not np.array_equal(samples[:, 0], time[keep])):
+        raise ValueError(f"invalid replay samples in {path}")
+    windows = []
+    for span in spans:
+        start = np.searchsorted(samples[:, 0], time[span.start])
+        windows.append(samples[start:start + span.stop - span.start])
+    return windows
 
 
 def write_dataset(path, labels, header):

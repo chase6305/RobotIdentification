@@ -248,8 +248,7 @@ def payload_reference_errors(fit, truth_path):
     return errors
 
 
-def export_identified_arm(fit, nominal, directory, joints, holdout,
-                          dense_holdout):
+def export_identified_arm(fit, nominal, directory, joints, holdout, windows):
     candidate = fit["physical_arm_fit"]
     estimated = copy.deepcopy(nominal)
     links = {link.attrib["name"]: link for link in estimated.findall("link")}
@@ -280,7 +279,8 @@ def export_identified_arm(fit, nominal, directory, joints, holdout,
     urdf = directory / "identified_arm.urdf"
     write_urdf(estimated, urdf)
     reloaded, predicted = export_mujoco_model(urdf, joints, drive, holdout,
-                                              dense_holdout, candidate)
+                                              windows[0] if windows else None,
+                                              candidate)
     native = read_motion(directory / "holdout_predicted_physical_arm.csv",
                          joints)[:, -dof:]
     candidate["reloaded_mujoco_holdout_rmse_nm"] = float(
@@ -290,10 +290,9 @@ def export_identified_arm(fit, nominal, directory, joints, holdout,
     if candidate["reloaded_max_difference_nm"] > 1e-7:
         raise ValueError(
             "exported arm disagrees with the native holdout prediction")
-    if dense_holdout is not None:
+    if windows is not None:
         native_replay = fit["replay"]["physical_arm"]
-        replay = replay_windows(reloaded, dense_holdout,
-                                native_replay["windows"],
+        replay = replay_windows(reloaded, windows,
                                 native_replay["window_seconds"])
         candidate["reloaded_mujoco_replay"] = replay
         if replay["complete_windows"] != native_replay["complete_windows"]:
