@@ -77,6 +77,10 @@ The plan's `--actuator-scale 1` matches the demo's drive regressor. Set `--sampl
 The generator writes each reference trajectory one point at a time.
 `check_points.py` and `--design-only --reference-plan` validate up to 4,096
 rows at a time. Acquisition retains the validated arrays for simulation.
+To check an exported plan offline, copy `check_points.py`, `capture_io.py`
+and `reference_plan.py` together. The checker needs only Python 3.10 or
+later and NumPy. The design command uses the installed MuJoCo version
+metadata and defers simulator initialization until acquisition.
 
 When you reuse a plan, the runner verifies the asset hash, joint order, timestamps, and Fourier states. It uses the saved point count, periods, and regressor structure. You can use `--robot pm01` or `--robot openarm` on both commands to work with only one URDF.
 

@@ -16,7 +16,6 @@ import xml.etree.ElementTree as ET
 if __name__ == "__main__":
     os.environ.setdefault("MUJOCO_GL", "disable")
 
-import mujoco
 import numpy as np
 
 from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
@@ -25,8 +24,7 @@ from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
 from capture_io import (dataset_header, output_directory, read_motion,
                         read_replay_windows, reference_blocks, replay_slices,
                         write_dataset, write_raw)
-from simulation import (ArmDynamics, inverse_dynamics, matches_reference_states,
-                        rollout, validate_workspace)
+from reference_plan import matches_reference_states
 
 OUTLIER_PROBABILITY = 0.01
 FOURIER_ESTIMATORS = ("periodic-fourier", "periodic-fourier-huber")
@@ -37,6 +35,19 @@ REFERENCE_DEFAULTS = {
     "training_period_s": 8.0,
     "holdout_period_s": 6.25,
 }
+
+
+def mujoco_version(design_only):
+    if design_only:
+        # Record the installed version without initializing the simulator.
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            return version("mujoco")
+        except PackageNotFoundError:
+            # A source build can be importable without distribution metadata.
+            pass
+    import mujoco
+    return mujoco.__version__
 
 
 def configure_reference_plan(args):
@@ -230,6 +241,7 @@ def export_arm_fit(args,
                                                holdout, windows)
             limits = metadata["design"].get("kinematic_limits")
             if limits is not None:
+                from simulation import ArmDynamics, validate_workspace
                 truth = ArmDynamics.from_urdf(directory / "truth.urdf", joints,
                                               drive)
                 nominal_arm = ArmDynamics.from_urdf(nominal_path, joints)
@@ -353,6 +365,9 @@ def run_arm(name, args, output):
     }
     if args.design_only:
         return result
+
+    import mujoco
+    from simulation import ArmDynamics, inverse_dynamics, rollout
 
     center = args.payload_center_m
     rotation = None
@@ -788,7 +803,7 @@ def main():
         plan_path = str(
             args.reference_plan) if args.reference_plan is not None else None
         report = {
-            "mujoco_version": mujoco.__version__,
+            "mujoco_version": mujoco_version(args.design_only),
             "numpy_version": np.__version__,
             "acquisition": args.acquisition,
             "replay": args.replay,

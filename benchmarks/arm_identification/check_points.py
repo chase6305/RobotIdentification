@@ -6,9 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from arm_models import ARMS
 from capture_io import reference_blocks
-from simulation import harmonic_states, matches_reference_states
+from reference_plan import ARMS, harmonic_states, matches_reference_states
 
 
 def check(path, sample_count=None, robot=None):

@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+from reference_plan import harmonic_states, matches_reference_states
+
 MAX_STEP_SECONDS = 0.001
 WARMUP_SECONDS = 3.0
 REFERENCE_CHUNK_STEPS = 16384
@@ -261,34 +263,6 @@ def replay_windows(plant, windows, window_seconds):
         "maximum_final_position_error_rad":
             maximum_final_error if all_complete else None,
     }
-
-
-def harmonic_states(coefficients, time):
-    offset = np.asarray(coefficients["offset_rad"])
-    sine = np.asarray(coefficients["sin_rad"])
-    cosine = np.asarray(coefficients["cos_rad"])
-    omega = 2.0 * np.pi * coefficients["frequency_hz"] * np.arange(
-        1, sine.shape[1] + 1)
-    angle = time[:, np.newaxis] * omega
-    sin_angle, cos_angle = np.sin(angle), np.cos(angle)
-    position = offset + sin_angle @ sine.T + cos_angle @ cosine.T
-    velocity = cos_angle @ (omega * sine).T - sin_angle @ (omega * cosine).T
-    acceleration = -sin_angle @ (omega**2 * sine).T - cos_angle @ (omega**2 *
-                                                                   cosine).T
-    return position, velocity, acceleration
-
-
-def matches_reference_states(coefficients, points, dof):
-    """Compare all recorded q, dq and ddq columns in blocks."""
-    block_rows = 4096
-    for start in range(0, len(points), block_rows):
-        block = points[start:start + block_rows]
-        state = np.hstack(harmonic_states(coefficients, block[:, 0]))
-        recorded = block[:, 1:-dof]
-        if state.shape != recorded.shape or not np.allclose(
-                state, recorded, rtol=0.0, atol=1e-12):
-            return False
-    return True
 
 
 def _reference_samples(coefficients, first, last, step_seconds):

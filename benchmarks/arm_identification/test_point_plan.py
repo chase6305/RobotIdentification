@@ -7,10 +7,9 @@ import unittest
 
 import numpy as np
 
-from arm_models import ARMS
 from capture_io import dataset_header, reference_blocks, write_dataset
 from check_points import check
-from simulation import matches_reference_states
+from reference_plan import ARMS, matches_reference_states
 
 
 class PointPlanTest(unittest.TestCase):
