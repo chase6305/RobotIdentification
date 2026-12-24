@@ -17,8 +17,8 @@ VELOCITY_GAIN_S = 200.0
 @dataclass(frozen=True)
 class ArmDynamics:
     model: mujoco.MjModel
-    positions: np.ndarray
-    dofs: np.ndarray
+    positions: np.ndarray | slice
+    dofs: np.ndarray | slice
 
     @classmethod
     def from_urdf(cls, urdf, joints, drive_parameters=None):
@@ -60,15 +60,25 @@ class ArmDynamics:
                     model.jnt_type[joint_ids] != mujoco.mjtJoint.mjJNT_HINGE)):
             raise ValueError(
                 f"expected exactly the requested hinge joints in {filename}")
-        return cls(model, model.jnt_qposadr[joint_ids],
-                   model.jnt_dofadr[joint_ids])
+        # A full slice avoids gathering and scattering the same natural order
+        # at every integration step. Keep explicit indices for permuted joints.
+        natural_order = np.arange(len(joints))
+
+        def selection(indices):
+            return slice(None) if np.array_equal(indices,
+                                                 natural_order) else indices
+
+        return cls(model, selection(model.jnt_qposadr[joint_ids]),
+                   selection(model.jnt_dofadr[joint_ids]))
 
     def inverse_torque(self, data, position, velocity, acceleration):
         data.qpos[self.positions] = position
         data.qvel[self.dofs] = velocity
         data.qacc[self.dofs] = acceleration
         mujoco.mj_inverse(self.model, data)
-        return data.qfrc_inverse[self.dofs]
+        # Array indexing already owns the result. Slices alias MuJoCo's data.
+        torque = data.qfrc_inverse[self.dofs]
+        return torque.copy() if isinstance(self.dofs, slice) else torque
 
 
 def save_contact_free_mjcf(model, filename):
@@ -378,13 +388,12 @@ def _rollout_motion(plant,
     configure_integrator(plant.model, step_seconds)
     plant_data = mujoco.MjData(plant.model)
     control_data = mujoco.MjData(controller.model)
+    warning_counts = plant_data.warning.number
+    if not np.isfinite(effort_limits).all():
+        raise ValueError(f"{name} requires finite effort limits")
     peak_command = np.zeros_like(effort_limits)
     negative_effort_limits = -effort_limits
-    natural_order = np.arange(len(effort_limits))
-    q_index = slice(None) if np.array_equal(plant.positions,
-                                            natural_order) else plant.positions
-    v_index = slice(None) if np.array_equal(plant.dofs,
-                                            natural_order) else plant.dofs
+    q_index, v_index = plant.positions, plant.dofs
     saturation_steps = 0
     row = 0
     for index, (q_ref, dq_ref, ddq_ref) in enumerate(references):
@@ -400,7 +409,10 @@ def _rollout_motion(plant,
         command = controller.inverse_torque(control_data, position, velocity,
                                             desired_acceleration)
         time = step * step_seconds
-        if not np.isfinite(command).all():
+        magnitude = np.abs(command)
+        # Only an out-of-bounds command can be nonfinite when limits are finite.
+        saturated = not (magnitude <= effort_limits).all()
+        if saturated and not np.isfinite(command).all():
             raise ValueError(
                 f"{name} computed non-finite torque at t={time:.6g} s")
         if control_data.nefc:
@@ -411,10 +423,9 @@ def _rollout_motion(plant,
         if not math.isfinite(clock_error) or clock_error > clock_tolerance:
             raise ValueError(
                 f"{name} simulation time became invalid at t={time:.6g} s")
-        magnitude = np.abs(command)
         np.maximum(peak_command, magnitude, out=peak_command)
         torque = command
-        if (magnitude > effort_limits).any():
+        if saturated:
             torque = np.clip(command, negative_effort_limits, effort_limits)
             saturation_steps += 1
         if delayed_torque_steps is not None:
@@ -448,7 +459,7 @@ def _rollout_motion(plant,
             mujoco.mj_step(plant.model, plant_data)
         else:
             mujoco.mj_forward(plant.model, plant_data)
-        if plant_data.nefc or plant_data.warning.number.any():
+        if plant_data.nefc or warning_counts.any():
             raise ValueError(
                 f"{name} MuJoCo constraint or integration warning at t={time:.6g} s"
             )

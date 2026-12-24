@@ -79,9 +79,7 @@ jobs:
           reject_repeat "$raw_csv at data row 300." build/arms-noisy-11 build/repeat-bad-csv
           ./scripts/run_arm_identification.sh --refit build/arms-repeat-median \
             --no-estimate-payload --output build/arms-repeat-refit
-          build/arm-identification/venv/bin/python benchmarks/arm_identification/test_repeat_capture.py
-          build/arm-identification/venv/bin/python benchmarks/arm_identification/test_replay_windows.py
-          build/arm-identification/venv/bin/python benchmarks/arm_identification/test_point_plan.py
+          build/arm-identification/venv/bin/python -m unittest discover -s benchmarks/arm_identification
           build/arm-identification/venv/bin/python benchmarks/arm_identification/check_repeat_capture.py \
             build/arms-repeat-median build/arms-repeat-refit \
             build/arms-noisy-11 build/arms-noisy-29 build/arms-noisy-47 build/arms-noisy-71
