@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "delay_acceptance.h"
 #include "forward_validation.h"
 #include "observable_parameters.h"
 #include "payload_fit.h"
@@ -651,10 +652,15 @@ void ProcessTraining(const fs::path& directory, std::size_t size, std::string_vi
     std::cout << "}\n";
 }
 
-double MeanHuberLoss(const RegressionProblem& problem, const Eigen::VectorXd& parameters, double delta) {
+double MeanHuberLoss(const RegressionProblem& problem,
+                     const Eigen::VectorXd& parameters,
+                     double delta,
+                     arm_identification::LossBlocks* blocks) {
     const Eigen::VectorXd absolute = (problem.observation - problem.regressor * parameters).cwiseAbs();
     const Eigen::ArrayXd quadratic = absolute.array().min(delta);
-    return (.5 * quadratic.square() + delta * (absolute.array() - quadratic)).mean();
+    const auto losses = .5 * quadratic.square() + delta * (absolute.array() - quadratic);
+    if (blocks) *blocks = arm_identification::BlockLosses(losses.matrix(), problem.sample_count);
+    return losses.mean();
 }
 
 RawDataset DelaySearchSamples(RawDataset raw) {
@@ -682,7 +688,9 @@ void EstimateTorqueDelay(const char* nominal_urdf,
                          double huber_delta,
                          bool actuator_terms,
                          bool parallel,
-                         bool reduce_qr) {
+                         bool reduce_qr,
+                         bool paired) {
+    using arm_identification::PairedLoss;
     if (method != "periodic-fourier" && method != "periodic-fourier-huber")
         throw std::invalid_argument("torque delay search requires a periodic Fourier estimator");
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
@@ -708,7 +716,7 @@ void EstimateTorqueDelay(const char* nominal_urdf,
     constexpr int kCoarseStep = 5;
     std::size_t evaluations = 0;
     const auto milliseconds = [&](double index) { return (index / kSearchSteps) * maximum_delay_ms; };
-    const auto score = [&](double delay_ms, bool require_valid = true) {
+    const auto score = [&](double delay_ms, PairedLoss* blocks, bool require_valid = true) {
         const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
@@ -720,7 +728,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         }
         // Transfer each trajectory's fitted model to the other training trajectory.
         const double loss =
-            .5 * (MeanHuberLoss(a, fit_b.parameters, huber_delta) + MeanHuberLoss(b, fit_a.parameters, huber_delta));
+            .5 * (MeanHuberLoss(a, fit_b.parameters, huber_delta, blocks ? &blocks->baseline : nullptr) +
+                  MeanHuberLoss(b, fit_a.parameters, huber_delta, blocks ? &blocks->optimized : nullptr));
         if (!std::isfinite(loss)) {
             if (require_valid) throw std::runtime_error("torque delay search loss is non-finite");
             return std::numeric_limits<double>::infinity();
@@ -728,6 +737,7 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         return loss;
     };
     std::array<double, 2 * kSearchSteps + 1> grid_losses;
+    std::vector<PairedLoss> comparisons(paired ? grid_losses.size() : 0);
     grid_losses.fill(std::numeric_limits<double>::quiet_NaN());
     int best_index = 0;
     double best_loss = std::numeric_limits<double>::infinity();
@@ -737,7 +747,8 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         const auto evaluate = [&](std::size_t first, std::size_t stride) {
             for (std::size_t i = first; i < indices.size(); i += stride) {
                 const int index = indices[i];
-                grid_losses[index + kSearchSteps] = score(milliseconds(index));
+                grid_losses[index + kSearchSteps] =
+                    score(milliseconds(index), paired ? &comparisons[index + kSearchSteps] : nullptr);
             }
         };
         if (parallel) {
@@ -768,8 +779,12 @@ void EstimateTorqueDelay(const char* nominal_urdf,
         if (index % kCoarseStep != 0) fine.push_back(index);
     search_grid(fine);
 
-    constexpr double kMinimumRelativeImprovement = .02;
-    const bool accepted = best_index != 0 && best_loss <= (1. - kMinimumRelativeImprovement) * zero_loss;
+    const double minimum_improvement =
+        paired ? arm_identification::kPairedMinimumImprovement : arm_identification::kRelativeMinimumImprovement;
+    arm_identification::PairedGain gain{};
+    if (paired) gain = CompareLosses(comparisons[kSearchSteps], comparisons[best_index + kSearchSteps]);
+    const bool accepted = best_index != 0 && best_loss <= (1. - minimum_improvement) * zero_loss &&
+                          (!paired || gain.supports(zero_loss, best_loss));
     double best_delay_ms = milliseconds(best_index);
     if (accepted && std::abs(best_index) < kSearchSteps) {
         // Fit a parabola through the winning grid point and its evaluated neighbors.
@@ -782,10 +797,16 @@ void EstimateTorqueDelay(const char* nominal_urdf,
             const double refined_delay_ms = milliseconds(best_index + offset);
             if (refined_delay_ms != best_delay_ms) {
                 ++evaluations;
-                const double refined_loss = score(refined_delay_ms, /*require_valid=*/false);
+                PairedLoss refined;
+                const double refined_loss =
+                    score(refined_delay_ms, paired ? &refined : nullptr, /*require_valid=*/false);
                 if (refined_loss < best_loss) {
-                    best_delay_ms = refined_delay_ms;
-                    best_loss = refined_loss;
+                    const auto refined_gain = paired ? CompareLosses(comparisons[kSearchSteps], refined) : gain;
+                    if (!paired || refined_gain.supports(zero_loss, refined_loss)) {
+                        best_delay_ms = refined_delay_ms;
+                        best_loss = refined_loss;
+                        gain = refined_gain;
+                    }
                 }
             }
         }
@@ -795,8 +816,17 @@ void EstimateTorqueDelay(const char* nominal_urdf,
               << ",\"baseline_samples\":" << baseline.time_seconds.size()
               << ",\"optimized_samples\":" << optimized.time_seconds.size()
               << ",\"zero_delay_huber_loss\":" << zero_loss << ",\"best_trial_huber_loss\":" << best_loss
-              << ",\"minimum_relative_improvement\":" << kMinimumRelativeImprovement
-              << ",\"maximum_delay_ms\":" << maximum_delay_ms << ",\"huber_delta_nm\":" << huber_delta << "}\n";
+              << ",\"minimum_relative_improvement\":" << minimum_improvement
+              << ",\"maximum_delay_ms\":" << maximum_delay_ms << ",\"huber_delta_nm\":" << huber_delta;
+    if (paired) {
+        std::cout << ",\"acceptance\":\"paired\",\"blocks_per_trajectory\":" << arm_identification::kDelayBlocks
+                  << ",\"baseline_loss_reduction\":" << gain.baseline
+                  << ",\"optimized_loss_reduction\":" << gain.optimized
+                  << ",\"loss_reduction_standard_error\":" << gain.standard_error
+                  << ",\"relative_improvement_threshold\":" << arm_identification::kRelativeMinimumImprovement
+                  << ",\"standard_error_multiplier\":" << arm_identification::kDelayErrorMultiplier;
+    }
+    std::cout << "}\n";
 }
 
 std::size_t ParseCount(std::string_view value, const char* label) {
@@ -865,21 +895,24 @@ int main(int argc, char** argv) {
         } else if (argc >= 8 && mode == "align") {
             bool parallel = false;
             bool reduce_qr = false;
+            bool paired = false;
             const bool actuators = argc >= 9 && std::string_view(argv[8]) == "actuators";
             for (int i = actuators ? 9 : 8; i < argc; ++i) {
                 const std::string_view option = argv[i];
                 if (option == "--qr-svd" && !reduce_qr) {
                     reduce_qr = true;
+                } else if (option == "--paired" && !paired) {
+                    paired = true;
                 } else if (option == "--jobs" && !parallel && i + 1 < argc && std::string_view(argv[i + 1]) == "2") {
                     parallel = true;
                     ++i;
                 } else {
-                    throw std::invalid_argument("expected [actuators] [--qr-svd] [--jobs 2] for alignment");
+                    throw std::invalid_argument("expected [actuators] [--qr-svd] [--paired] [--jobs 2] for alignment");
                 }
             }
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
-                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr);
+                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr, paired);
         } else if (argc == 6 && mode == "preprocess-training") {
             ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
                             ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
@@ -894,7 +927,7 @@ int main(int argc, char** argv) {
                          "       arm_identification fit NOMINAL_URDF DIRECTORY HUBER_DELTA_NM_OR_AUTO "
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
-                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--jobs 2]\n"
+                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--paired] [--jobs 2]\n"
                          "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
                          "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "

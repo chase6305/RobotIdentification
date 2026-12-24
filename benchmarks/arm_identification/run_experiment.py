@@ -280,6 +280,21 @@ def add_torque_alignment_arguments(parser):
         help="solver for --search-torque-delay-ms only (default: svd). "
         "qr-svd reduces tall systems before solving and can change rounding")
 
+    parser.add_argument(
+        "--delay-acceptance",
+        choices=("relative", "paired"),
+        help=
+        "accept torque shifts by relative loss (default) or paired block comparisons on both training trajectories"
+    )
+
+
+def validate_delay_search_options(parser, args):
+    if args.search_torque_delay_ms is None:
+        if args.delay_solver is not None:
+            parser.error("--delay-solver requires --search-torque-delay-ms")
+        if args.delay_acceptance is not None:
+            parser.error("--delay-acceptance requires --search-torque-delay-ms")
+
 
 def select_torque_alignment(args, directory, metadata, *, parallel=False):
     if args.search_torque_delay_ms is not None:
@@ -297,6 +312,8 @@ def select_torque_alignment(args, directory, metadata, *, parallel=False):
                    *actuator_options)
         if args.delay_solver == "qr-svd":
             command += ("--qr-svd",)
+        if args.delay_acceptance == "paired":
+            command += ("--paired",)
         if parallel:
             command += ("--jobs", 2)
         return run_cpp(args.executable, *command)
@@ -708,8 +725,7 @@ def main():
         default=1,
         help="maximum concurrent arm designs with --design-only (default: 1)")
     args = parser.parse_args()
-    if args.delay_solver is not None and args.search_torque_delay_ms is None:
-        parser.error("--delay-solver requires --search-torque-delay-ms")
+    validate_delay_search_options(parser, args)
     if args.jobs == 2 and not args.design_only:
         parser.error("--jobs 2 requires --design-only")
     configure_native_threads(args.jobs)

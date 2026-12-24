@@ -195,7 +195,7 @@ To test alignment against a known torque latency, simulate the delay in the trai
 
 A positive delay means that torque recorded at time `t` describes the arm at `t - d`. The Fourier estimator evaluates position and derivatives at `t - d`, keeping the original recorded time and torque value in the processed CSV. The alignment uses the periodic extension at the endpoints. The captured holdout stays synchronized and is shared across both fits.
 
-Use `--search-torque-delay-ms 20` to search up to 20 ms in either direction. The search transfers each model between the two training trajectories and accepts a shift when the mean cross-trajectory Huber loss improves by at least 2% compared with zero delay. It fits the encoder harmonics once on up to 801 points per trajectory and checks up to 17 grid shifts. For an accepted interior shift, it can evaluate one candidate between grid points and keeps that candidate if the loss decreases. The final fit uses all available samples. The per-arm `torque_alignment` report includes the tested range, loss, and applied delay. A refit inherits that delay unless an alignment option is supplied.
+Use `--search-torque-delay-ms 20` to search up to 20 ms in either direction. The search transfers each model between the two training trajectories. By default it accepts a shift when the mean cross-trajectory Huber loss improves by at least 2% compared with zero delay. It fits the encoder harmonics once on up to 801 points per trajectory and checks up to 17 grid shifts. For an accepted interior shift, it can evaluate one candidate between grid points and keeps that candidate if the loss decreases. The final fit uses all available samples. The per-arm `torque_alignment` report includes the tested range, loss, and applied delay. A refit inherits that delay unless an alignment option is supplied.
 
 For a faster search on tall regression systems, add `--delay-solver qr-svd`.
 The default is `svd`. Both options require `--search-torque-delay-ms` when
@@ -210,6 +210,42 @@ default to reproduce previous runs.
 ./scripts/run_arm_identification.sh --refit build/arms-delayed --jobs 2 \
   --search-torque-delay-ms 20 --delay-solver qr-svd --output build/arms-delay-qr
 ```
+
+### Comparing delay candidates across training trajectories
+
+`--delay-acceptance paired` checks whether both training trajectories
+support a change. It requires `--search-torque-delay-ms` and at least 32
+samples per trajectory. It works with either solver and uses no holdout
+data. The default `--delay-acceptance relative` retains the 2% rule.
+
+```bash
+./scripts/run_arm_identification.sh --refit build/arms-delayed --jobs 2 \
+  --search-torque-delay-ms 20 --delay-solver qr-svd --delay-acceptance paired \
+  --output build/arms-delay-paired
+```
+
+For a nonzero shift the paired rule requires lower loss in **both**
+transfer directions. A mean reduction of at least 2% then suffices.
+For reductions from 0.5% up to 2%, the mean reduction must also exceed
+three estimated standard errors. A smaller reduction leaves the shift at
+zero. An interpolated refinement must improve the accepted grid loss and
+still pass these checks.
+
+Each trajectory is split into 32 consecutive blocks with all joints of
+each sample kept together. A block's loss is its sum of Huber losses
+times 32 divided by the total number of scalar observations in that
+trajectory. Subtract the candidate block losses from the corresponding
+zero-delay values. If the two sets of differences have sample variances
+`v1` and `v2`, the standard error estimate is
+`0.5 * sqrt((v1 + v2) / 32)`. Nearby blocks can be correlated and the
+search compares several candidates. Treat this as a heuristic.
+
+The paired `torque_alignment` record includes the two loss reductions,
+the estimated standard error and the thresholds. Compare
+`best_trial_delay_ms` with `delay_ms` to see whether a shift was applied.
+A consistent small change can pass even below 2%, while conflicting
+trajectories can reject a larger change. Check synchronized captures
+before using the option on new data.
 
 ## Drive dynamics, whole-arm fit, and payload
 

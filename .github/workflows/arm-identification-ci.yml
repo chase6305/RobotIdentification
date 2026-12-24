@@ -156,6 +156,36 @@ jobs:
             --search-torque-delay-ms 20 --output build/arms-delay-synchronous
           python benchmarks/arm_identification/check_delay.py build/arms-delayed-torque build/arms-delay-aligned \
             build/arms-delay-searched build/arms-delay-synchronous
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot openarm --seed 83 --torque-delay-ms -6.25 --search-torque-delay-ms 20 \
+            --output build/arms-small-shift
+          ./scripts/run_arm_identification.sh --refit build/arms-small-shift --jobs 2 \
+            --search-torque-delay-ms 20 --delay-acceptance paired --delay-solver qr-svd \
+            --output build/arms-small-paired
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot pm01 --seed 47 --search-torque-delay-ms 20 --delay-acceptance paired \
+            --output build/arms-paired-sync
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          def robot(run, name):
+              return json.loads(Path(f"build/arms-{run}/report.json").read_text())["robots"][name]
+          original = robot("small-shift", "openarm")
+          assert original["torque_alignment"]["delay_ms"] == 0
+          paired = robot("small-paired", "openarm")
+          timing = paired["torque_alignment"]
+          assert timing["acceptance"] == "paired" and timing["blocks_per_trajectory"] == 32
+          assert abs(timing["delay_ms"] + 6.25) < 2.1
+          gain = timing["zero_delay_huber_loss"] - timing["best_trial_huber_loss"]
+          assert 0.005 <= gain / timing["zero_delay_huber_loss"] < 0.02
+          assert gain > 3 * timing["loss_reduction_standard_error"]
+          assert min(timing["baseline_loss_reduction"], timing["optimized_loss_reduction"]) > 0
+          assert (paired["fit"]["physical_arm_fit"]["holdout_rmse_nm"] <
+                  original["fit"]["physical_arm_fit"]["holdout_rmse_nm"])
+          sync = robot("paired-sync", "pm01")["torque_alignment"]
+          assert sync["delay_ms"] == 0 and sync["best_trial_delay_ms"] != 0
+          assert sync["baseline_loss_reduction"] < 0 < sync["optimized_loss_reduction"]
+          PYCODE
           run_experiment --acquisition rollout --actuator-scale 1 --fit-input raw --replay --estimate-arm \
             --raw-estimator periodic-fourier --raw-harmonics 14 --sample-count 801 --training-period-s 5.5 \
             --torque-delay-ms 8.3 --torque-noise-nm 0 --outlier-nm 0 --encoder-noise-rad 0 \

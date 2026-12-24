@@ -27,6 +27,8 @@ Use --jobs 2 with --design-only or --refit to process two arms concurrently (def
 For torque-delay search, --jobs 2 can evaluate two candidate delays concurrently.
 Add --delay-solver qr-svd with --search-torque-delay-ms to reduce tall systems
 before each candidate solve. The default svd preserves earlier rounding.
+Use --delay-acceptance paired with a search to compare losses in 32 blocks
+per trajectory. The default relative rule requires 2% improvement.
 
 PYTHON selects the base interpreter. ARM_IDENTIFICATION_BUILD_DIR selects the
 directory for the virtual environment and native build products.

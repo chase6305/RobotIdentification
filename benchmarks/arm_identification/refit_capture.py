@@ -21,7 +21,8 @@ from run_experiment import (NativeUsageError, RAW_ESTIMATORS,
                             add_torque_alignment_arguments,
                             configure_native_threads, differentiation_metrics,
                             export_arm_fit, fit_native_arm, preprocess_training,
-                            print_summary, select_torque_alignment)
+                            print_summary, select_torque_alignment,
+                            validate_delay_search_options)
 
 _ARM_MODEL_FILES = ("nominal.urdf", "truth.urdf")
 _TRAINING_SPLITS = ("baseline", "optimized")
@@ -286,8 +287,7 @@ def main():
     huber.add_argument("--huber-auto", action="store_true")
     huber.add_argument("--huber-delta-nm", type=float)
     args = parser.parse_args()
-    if args.delay_solver is not None and args.search_torque_delay_ms is None:
-        parser.error("--delay-solver requires --search-torque-delay-ms")
+    validate_delay_search_options(parser, args)
     configure_native_threads(args.jobs)
     try:
         args.capture = args.capture.resolve(strict=True)
