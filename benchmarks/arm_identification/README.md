@@ -480,6 +480,35 @@ to each display base. Omit `--headless` for looping playback in the GUI.
 The stage replays measured joint motion. It contains no independent PhysX
 controller, collision response or live hardware binding.
 
+### Check the dynamics independently in Isaac Sim
+
+The optional PhysX check uses the standalone Isaac Sim 6.0.1 Python runtime
+and a CPU physics scene. It does not use Blender or the display offsets.
+
+```bash
+"$ISAAC_SIM_ROOT/python.sh" benchmarks/arm_identification/isaac_dynamics.py \
+  build/arms-demo --output build/arm-physx
+```
+
+The checker accepts the contact-free serial hinge chains exported by this
+benchmark. It rebuilds a welded-base USD articulation in memory from each
+`identified_arm.xml`, including the centers of mass, principal moments,
+inertia orientations and transformed joint axes. The fixed base is assigned
+a positive inertia for PhysX. It contributes no torque to the moving joints.
+
+At each holdout state, PhysX supplies the mass matrix, velocity-dependent
+forces and static holding torques. The checker adds fitted rotor inertia
+times acceleration and viscous damping times velocity, once. It compares
+the sum against the native predicted torques after matching timestamps,
+joint order and states. This is an inverse dynamics check without contacts
+or time integration of the measured trajectory. The PhysX tensor interface
+uses float32, so this check has its own absolute tolerance of 1e−4 N·m.
+
+The new output directory contains one CSV of holding torques per arm and a
+JSON report with the largest absolute discrepancy, joint and time. A failed
+check does not publish the directory. Run the separate Blender and Isaac Sim
+commands above to inspect the recorded motion visually.
+
 ## Use an existing native build
 
 An existing core and Pinocchio installation can also build the benchmark with `cmake -S benchmarks/arm_identification -B build/arm-bench` and `cmake --build build/arm-bench --parallel 2`. In that case, run `run_experiment.py` with `--executable build/arm-bench/arm_identification` and a Python environment containing MuJoCo and NumPy. See the [standalone installation guide](../../README_EN.md#standalone-build).

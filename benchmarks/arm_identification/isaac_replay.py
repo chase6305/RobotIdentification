@@ -102,7 +102,13 @@ def main():
             timeline.play()
             while app.is_running():
                 app.update()
-    finally:
+    except Exception:
+        # Fast Kit shutdown can otherwise mask an active Python exception.
+        import traceback
+        traceback.print_exc()
+        app.close(exit_code=1)
+        raise
+    else:
         app.close()
 
 
