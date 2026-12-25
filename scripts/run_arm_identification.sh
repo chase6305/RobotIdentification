@@ -22,6 +22,8 @@ or --design-only to export automatic reference points.
 The demo runs capture, raw-data fitting, forward replay, and model export.
 Use a new output directory for each experiment. The demo creates one by default.
 The refit reads a saved capture and reruns preprocessing and fitting.
+Use --principal-inertias with a whole-arm fit to diagonalize its link inertias
+before exporting the MuJoCo models. A refit inherits this setting.
 Pass --repeat-capture DIRECTORY for each additional synchronized original capture.
 Use --jobs 2 with --design-only or --refit to process two arms concurrently (default: 1).
 For torque-delay search, --jobs 2 can evaluate two candidate delays concurrently.

@@ -351,6 +351,19 @@ In that case `urdf_import_max_difference_nm` records the initial discrepancy.
 The final MJCF and MJB must pass the same torque and replay checks. Loading
 the URDF directly in MuJoCo may reproduce the original rounding error.
 
+Use `--principal-inertias` with a whole-arm fit to start with explicit
+principal moments and axes. This can reduce rounding errors in states
+outside the holdout even when the default export passes the torque check.
+The option affects the identified arm's MJCF and MJB. It leaves the URDF,
+native predictions, and payload export unchanged. A refit inherits the
+setting from `report.json`. Use `--no-principal-inertias` to return to the
+default import and retry behavior.
+
+```bash
+./scripts/run_arm_identification.sh --refit build/arms-demo --jobs 2 \
+  --principal-inertias --output build/arms-principal
+```
+
 The reloaded arm also predicts torque on 1,024 independent workspace states within the middle 85% of each padded joint interval, with speeds up to 75% of the design caps and accelerations up to 18 rad/s². `workspace_validation` reports the count within the simulated effort limits, the smallest fitted mass-matrix eigenvalue, and the nominal and identified torque errors. These samples are generated independently of the fitted trajectories.
 
 ## Use an existing native build

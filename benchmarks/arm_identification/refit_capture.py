@@ -18,6 +18,7 @@ import numpy as np
 from arm_models import ARMS
 from capture_io import output_directory, read_motion, write_median_raw
 from run_experiment import (NativeUsageError, RAW_ESTIMATORS,
+                            add_inertia_export_argument,
                             add_torque_alignment_arguments,
                             configure_native_threads, differentiation_metrics,
                             export_arm_fit, fit_native_arm, preprocess_training,
@@ -202,6 +203,11 @@ def run(args):
                           ("estimate_arm", False), ("estimate_payload", False)):
         if getattr(args, name) is None:
             setattr(args, name, source_report.get(name, default))
+    if args.principal_inertias is None:
+        args.principal_inertias = args.estimate_arm and source_report.get(
+            "principal_inertias", False)
+    if args.principal_inertias and not args.estimate_arm:
+        raise ValueError("--principal-inertias requires --estimate-arm")
     if not args.huber_auto and args.huber_delta_nm is None:
         args.huber_auto = source_report.get("huber_auto", False)
         args.huber_delta_nm = source_report.get("huber_delta_nm", .06)
@@ -239,6 +245,10 @@ def write_refit(args, source_report, arm_names, output, capture_dirs):
         huber_delta_nm=None if args.huber_auto else args.huber_delta_nm,
         estimate_arm=args.estimate_arm,
         estimate_payload=args.estimate_payload)
+    if args.principal_inertias:
+        report["principal_inertias"] = True
+    else:
+        report.pop("principal_inertias", None)
     report["robots"] = refit_arms(args, source_report, arm_names, output,
                                   capture_dirs)
     if len(capture_dirs) > 1:
@@ -279,6 +289,7 @@ def main():
     parser.add_argument("--raw-window", type=int)
     parser.add_argument("--raw-harmonics", type=int)
     add_torque_alignment_arguments(parser)
+    add_inertia_export_argument(parser)
     parser.add_argument("--estimate-arm", action=argparse.BooleanOptionalAction)
     parser.add_argument("--estimate-payload",
                         action=argparse.BooleanOptionalAction)

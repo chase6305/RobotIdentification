@@ -227,7 +227,14 @@ def payload_reference_errors(fit, truth_path):
     return errors
 
 
-def export_identified_arm(fit, nominal, directory, joints, holdout, windows):
+def export_identified_arm(fit,
+                          nominal,
+                          directory,
+                          joints,
+                          holdout,
+                          windows,
+                          *,
+                          principal_inertias=False):
     candidate = fit["physical_arm_fit"]
     estimated = copy.deepcopy(nominal)
     links = {link.attrib["name"]: link for link in estimated.findall("link")}
@@ -259,7 +266,8 @@ def export_identified_arm(fit, nominal, directory, joints, holdout, windows):
     write_urdf(estimated, urdf)
     native = read_motion(directory / "holdout_predicted_physical_arm.csv",
                          joints)[:, -dof:]
-    for principal_inertias in (False, True):
+    attempts = (True,) if principal_inertias else (False, True)
+    for use_principal in attempts:
         reloaded, predicted = export_mujoco_model(
             urdf,
             joints,
@@ -267,14 +275,15 @@ def export_identified_arm(fit, nominal, directory, joints, holdout, windows):
             holdout,
             windows[0] if windows else None,
             candidate,
-            principal_inertias=principal_inertias)
+            principal_inertias=use_principal)
         difference = float(np.max(np.abs(predicted - native)))
         if difference <= 1e-7:
             break
         # MuJoCo's URDF diagonalization can lose precision for a full
         # inertia. Retry the same tensor in principal coordinates, keeping
         # the original torque and replay tolerances.
-        candidate["urdf_import_max_difference_nm"] = difference
+        if not use_principal:
+            candidate["urdf_import_max_difference_nm"] = difference
     else:
         raise ValueError(
             "exported arm disagrees with the native holdout prediction")

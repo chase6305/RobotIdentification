@@ -86,6 +86,20 @@ class ArmDynamicsTest(unittest.TestCase):
                 tensor,
                 rtol=0,
                 atol=1e-14)
+            # Opting in starts from the principal frame without a retry.
+            result.pop("urdf_import_max_difference_nm")
+            with patch("arm_models.export_mujoco_model",
+                       side_effect=export) as calls:
+                export_identified_arm(fit,
+                                      robot,
+                                      directory, ["a"],
+                                      motion,
+                                      None,
+                                      principal_inertias=True)
+            calls.assert_called_once()
+            self.assertTrue(calls.call_args.kwargs["principal_inertias"])
+            self.assertNotIn("urdf_import_max_difference_nm", result)
+            self.assertLess(result["reloaded_max_difference_nm"], 1e-12)
             # A genuine discrepancy must still fail after the retry.
             motion[:, 4] += 1.
             write_dataset(path, motion, dataset_header(["a"]))

@@ -247,6 +247,22 @@ jobs:
             cmp "build/arms-drive-raw/$arm/holdout_predicted_physical_arm.csv" \
               "build/arms-refit/$arm/holdout_predicted_physical_arm.csv"
           done
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 \
+            --principal-inertias --output build/arms-principal
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          original = Path("build/arms-drive-raw")
+          precise = Path("build/arms-principal")
+          report = json.loads((precise / "report.json").read_text())
+          assert report["principal_inertias"]
+          for name in ("pm01", "openarm"):
+              fit = report["robots"][name]["fit"]["physical_arm_fit"]
+              assert fit["reloaded_max_difference_nm"] < 1e-10
+              assert "urdf_import_max_difference_nm" not in fit
+              for filename in ("identified_arm.urdf", "holdout_predicted_physical_arm.csv"):
+                  assert (original / name / filename).read_bytes() == (precise / name / filename).read_bytes()
+          PYCODE
           build/arm-identification/venv/bin/python benchmarks/arm_identification/compare_raw.py \
             --executable build/arm-identification/benchmark/arm_identification \
             --output build/arm-window-comparison.csv build/arms-rollout-noisy-11

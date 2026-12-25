@@ -237,8 +237,14 @@ def export_arm_fit(args,
                                directory, joints, drive, holdout, dense_holdout,
                                effort)
         if args.estimate_arm:
-            identified = export_identified_arm(fit, nominal, directory, joints,
-                                               holdout, windows)
+            identified = export_identified_arm(
+                fit,
+                nominal,
+                directory,
+                joints,
+                holdout,
+                windows,
+                principal_inertias=args.principal_inertias)
             limits = metadata["design"].get("kinematic_limits")
             if limits is not None:
                 from simulation import ArmDynamics, validate_workspace
@@ -259,6 +265,15 @@ def fit_captured_arm(args,
     fit, drive = fit_native_arm(args, directory, metadata)
     return export_arm_fit(args, directory, metadata, fit, drive, holdout,
                           dense_holdout)
+
+
+def add_inertia_export_argument(parser):
+    parser.add_argument(
+        "--principal-inertias",
+        action=argparse.BooleanOptionalAction,
+        help=
+        "diagonalize the identified arm tensors before MuJoCo export (requires --estimate-arm)"
+    )
 
 
 def add_torque_alignment_arguments(parser):
@@ -636,6 +651,7 @@ def main():
         default=0.0,
         help="signed simulated offset of the training torque channel")
     add_torque_alignment_arguments(parser)
+    add_inertia_export_argument(parser)
     parser.add_argument(
         "--encoder-noise-rad",
         type=float,
@@ -808,6 +824,8 @@ def main():
     args.executable = args.executable.resolve()
     if args.estimate_payload and args.design_only:
         parser.error("--estimate-payload requires simulated torque")
+    if args.principal_inertias and not args.estimate_arm:
+        parser.error("--principal-inertias requires --estimate-arm")
     if args.estimate_arm and args.design_only:
         parser.error("--estimate-arm requires simulated torque")
     robots = ARMS if args.robot == "both" else (args.robot,)
@@ -863,6 +881,8 @@ def main():
             "huber_delta_nm": None if args.huber_auto else args.huber_delta_nm,
             "huber_auto": args.huber_auto,
         }
+        if args.principal_inertias:
+            report["principal_inertias"] = True
         prefix = ".arm-design-" if args.design_only else None
         with output_directory(args.output, staging_prefix=prefix) as directory:
             report["robots"] = run_arms(robots, args, directory)
