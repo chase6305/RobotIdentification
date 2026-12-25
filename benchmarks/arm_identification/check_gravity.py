@@ -1,6 +1,7 @@
 """Regression checks on the benchmark demo, including a payload cycle."""
 
 import argparse
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,12 +22,38 @@ def check(directory, name, output):
     np.testing.assert_array_equal(values[:, 0], motion[:, 0])
     if not np.isfinite(values).all():
         raise ValueError("invalid gravity CSV")
-    for key, on, off in (("fixed", None, None), ("cycle", .5, 1.5)):
+    rejected = output / "invalid"
+    for on, delay in [(None, .1), (.5, -.1), (.5, np.nan), (.5, 1.5)]:
+        try:
+            compare(directory, rejected, name, 2., 0, on, switch_delay=delay)
+        except ValueError as exc:
+            if "delay" not in str(exc) or rejected.exists():
+                raise
+        else:
+            raise ValueError("accepted an invalid controller delay")
+    cases = [
+        ("fixed", None, None, 0.),
+        ("cycle", .5, 1.5, 0.),
+        ("delayed", .5, 1.5, .05),
+    ]
+    for key, on, off, delay in cases:
         folder = output / key
-        results = compare(directory, folder, name, 2., 0, on, off)
+        results = compare(directory, folder, name, 2., 0, on, off, delay)
+        lag = 0
+        if delay:
+            report = json.loads((folder / "comparison.json").read_text())
+            lag = round(delay / report["timestep_s"])
+            if report["switch_delay_steps"] != lag or not lag:
+                raise ValueError("unexpected compensation delay")
+            for mode in ("feedback", "nominal"):
+                filename = mode + ".csv"
+                reference = output / "cycle" / filename
+                if (folder / filename).read_bytes() != reference.read_bytes():
+                    raise ValueError("switch delay changed a baseline")
         for mode in ("identified_arm", "identified_payload"):
             fit = results[mode]
-            if (fit["saturated_steps"] or fit["peak_height_error_mm"] > 1. or
+            if (fit["saturated_steps"] or
+                (not delay and fit["peak_height_error_mm"] > 1.) or
                     fit["joint_rmse_rad"]
                     >= results["nominal"]["joint_rmse_rad"]):
                 raise ValueError(f"{name} {key} {mode} failed pose holding")
@@ -44,14 +71,15 @@ def check(directory, name, output):
                                        atol=1e-12)
         else:
             nominal = read("nominal")
-            start, end = [int(round(t / fitted[1, 0])) for t in (on, off)]
+            start, end = [round(t / fitted[1, 0]) + lag for t in (on, off)]
             np.testing.assert_array_equal(fitted[:start], nominal[:start])
             np.testing.assert_array_equal(fitted[start, 1:1 + len(joints)],
                                           nominal[start, 1:1 + len(joints)])
-            # Compensation changes at both transitions, without a position reset.
+            # A delayed switch occurs while the arm is already moving.
+            max_motion = 1e-3 if delay else 1e-4
             for step in (start, end):
                 delta = fitted[step] - fitted[step - 1]
-                if (np.max(abs(delta[1:1 + len(joints)])) > 1e-4 or
+                if (np.max(abs(delta[1:1 + len(joints)])) > max_motion or
                         np.max(abs(delta[1 + len(joints):-1])) < .05):
                     raise ValueError(
                         f"{name} invalid payload transition at {step}")

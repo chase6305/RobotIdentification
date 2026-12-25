@@ -413,8 +413,17 @@ specified, attachment must precede detachment. Events snap to distinct
 interior integration steps. The plant switches between the unloaded and
 loaded models, keeping positions, velocities and drive coefficients.
 Fitted controllers switch between nominal and fitted gravity at the same
-step. This represents a known, instantaneous handoff without a contact
-impulse or a payload estimator.
+step by default. This represents a known, instantaneous handoff without a
+contact impulse or a payload estimator.
+
+To model a late load signal, append `--switch-delay 0.05` to the second
+command. This delays the fitted controllers by 50 ms after each event.
+The initial model, plant transitions, displayed payload and baseline
+controllers stay unchanged. The nonnegative delay rounds to the nearest
+integration step. A nonzero request requires a payload event and records
+`switch_delay_steps` in the report. Each delayed switch must occur before
+the final step. This parameter models a constant delay, independent of ROS
+transport.
 
 Each controller produces time, q, applied torque and height in a CSV.
 Height always refers to the same point on the final link, the payload

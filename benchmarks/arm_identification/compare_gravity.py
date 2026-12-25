@@ -65,7 +65,14 @@ def simulate(plants, controllers, target, steps, effort, parent, center):
                        saturated_steps=saturation)
 
 
-def compare(directory, output, name, seconds, pose, attach, detach=None):
+def compare(directory,
+            output,
+            name,
+            seconds,
+            pose,
+            attach,
+            detach=None,
+            switch_delay=0.):
     joints = ARMS[name].joints
     root = directory / name
     robot = json.loads((directory / "report.json").read_text())["robots"][name]
@@ -100,6 +107,14 @@ def compare(directory, output, name, seconds, pose, attach, detach=None):
     on, off = event_step(attach), event_step(detach)
     if on is not None and off is not None and on >= off:
         raise ValueError("attachment must precede detachment")
+    if not 0. <= switch_delay < seconds:
+        raise ValueError("switch delay must be in [0, duration)")
+    delay = round(switch_delay / dt)
+    if switch_delay and on is None and off is None:
+        raise ValueError("switch delay requires attachment or detachment")
+    if any(k is not None and k + delay >= steps for k in (on, off)):
+        raise ValueError(
+            "delayed compensation must start before the final step")
     if on is not None or off is not None:
         drive = np.column_stack([
             loaded.model.dof_armature[loaded.dofs],
@@ -116,7 +131,7 @@ def compare(directory, output, name, seconds, pose, attach, detach=None):
         if path.exists():
             fitted = ArmDynamics.from_mjcf(path, joints)
             modes[key] = {
-                k: fitted if plant is loaded else nominal
+                (k + delay if k else 0): fitted if plant is loaded else nominal
                 for k, plant in plants.items()
             }
     if len(modes) == 2:
@@ -137,6 +152,8 @@ def compare(directory, output, name, seconds, pose, attach, detach=None):
                       attach_step=on,
                       detach_step=off,
                       results=results)
+        if switch_delay:
+            report["switch_delay_steps"] = delay
         (stage / "comparison.json"
         ).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return results
@@ -154,11 +171,17 @@ def main():
     parser.add_argument("--detach-at",
                         type=float,
                         help="remove the load at this time in seconds")
+    parser.add_argument(
+        "--switch-delay",
+        type=float,
+        default=0.,
+        help="seconds to delay fitted compensation after each payload change")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         results = compare(args.directory, args.output, args.robot, args.seconds,
-                          args.pose, args.attach_at, args.detach_at)
+                          args.pose, args.attach_at, args.detach_at,
+                          args.switch_delay)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         parser.error(str(exc))
     for key, result in results.items():
