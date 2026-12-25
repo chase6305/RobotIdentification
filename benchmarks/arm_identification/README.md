@@ -366,6 +366,120 @@ default import and retry behavior.
 
 The reloaded arm also predicts torque on 1,024 independent workspace states within the middle 85% of each padded joint interval, with speeds up to 75% of the design caps and accelerations up to 18 rad/s². `workspace_validation` reports the count within the simulated effort limits, the smallest fitted mass-matrix eigenvalue, and the nominal and identified torque errors. These samples are generated independently of the fitted trajectories.
 
+## Offline gravity compensation
+
+Use the demo's exported MJCF to compute the static joint torques needed
+to hold each pose from `holdout.csv` in free space.
+
+```bash
+build/arm-identification/venv/bin/python benchmarks/arm_identification/gravity_compensation.py \
+  build/arms-demo --robot pm01 --output build/pm01-gravity.csv
+```
+
+Choose `pm01` or `openarm`. The default `--model identified_arm` requires
+a whole-arm fit. Use `--model identified_payload` for a payload fit on the
+nominal arm. Both describe the loaded arm, so use one model at a time.
+The output path must be new. Each row contains the source timestamp and
+`tau_gravity_nm/<joint>` values in the arm's joint order.
+
+The calculation uses the exported base orientation and gravity vector.
+At zero velocity the MuJoCo bias equals the holding torque g(q).
+Recorded velocities, accelerations and torques do not enter this calculation.
+The CSV is for offline analysis. It omits tracking feedback, motion-dependent
+terms and contact forces. It does not connect to hardware.
+
+### Compare pose holding and switch the load
+
+```bash
+py=build/arm-identification/venv/bin/python
+arm=benchmarks/arm_identification
+"$py" "$arm/compare_gravity.py" build/arms-demo --robot openarm \
+  --pose 0 --seconds 2 --output build/openarm-hold
+"$py" "$arm/compare_gravity.py" build/arms-demo --robot openarm \
+  --attach-at 0.5 --detach-at 1.5 --output build/openarm-switch
+```
+
+Use the original simulated capture with `truth.mjb`, a nonzero payload,
+and at least one fitted model. The zero-based holdout pose starts at rest.
+Every run uses the same applied torque limits and PD feedback
+`30 (q_target − q) − 1.8 v` in N·m for angles in radians and speeds in rad/s.
+The controller adds either zero, unloaded nominal gravity or fitted gravity
+evaluated at the current pose. Applied torques are clipped to the recorded
+effort limits. Constraint activation or a simulator warning aborts publication.
+
+With no events the load is present throughout. An attachment starts the
+run unloaded. A detachment alone starts it loaded. When both events are
+specified, attachment must precede detachment. Events snap to distinct
+interior integration steps. The plant switches between the unloaded and
+loaded models, keeping positions, velocities and drive coefficients.
+Fitted controllers switch between nominal and fitted gravity at the same
+step. This represents a known, instantaneous handoff without a contact
+impulse or a payload estimator.
+
+Each controller produces time, q, applied torque and height in a CSV.
+Height always refers to the same point on the final link, the payload
+center even when the object is absent. `comparison.json` records the
+switch steps, downward excursion, maximum absolute height deviation,
+signed final drop, joint errors and saturation count. A negative final
+drop means the point rose.
+
+### Render and export with Blender
+
+Use a full HumanoidAssets checkout including the visual GLBs for the same
+URDF revision. The sparse checkout for dynamics alone omits these meshes.
+The renderer verifies each source URDF hash and keeps the authored materials.
+Run Blender separately from the benchmark environment. The examples use
+Cycles on the CPU with two threads. Blender 5.3.1 was used for validation.
+
+```bash
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  --python benchmarks/arm_identification/render_arm.py -- build/arms-demo \
+  --width 1920 --fps 24 --samples 32 --output build/frames
+ffmpeg -n -framerate 24 -start_number 1 -i build/frames/frame_%04d.png \
+  -c:v libx264 -threads 2 -crf 17 -pix_fmt yuv420p -movflags +faststart build/arms.mp4
+```
+
+The renderer uses the two independent left-arm models on display stands.
+The stand offsets are visual only. Joint angles are linearly interpolated
+from `holdout_dense.csv` at frame time (index − 1) / fps. The final
+periodic endpoint is excluded. Pass `--robot pm01` or `--robot openarm` to
+select a single arm. Use `--first 1 --last 1 --width 640 --samples 4`
+for a preview. PNG output skips existing frames, so choose a fresh folder
+if any inputs or settings change.
+
+For a three-column comparison, the order is feedback only, nominal gravity,
+then the fitted payload model (whole-arm fit if no payload fit exists).
+Use `--trace build/openarm-hold/feedback.csv` in place of `--comparison` to
+render just one trajectory.
+
+```bash
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  --python benchmarks/arm_identification/render_arm.py -- build/arms-demo \
+  --robot openarm --comparison build/openarm-switch --output build/hold-frames
+```
+
+### Isaac Sim kinematic replay
+
+Use `--usd` to create an animated OpenUSD scene in a new directory.
+Keep its textures beside `arms.usdc`. The same trace, comparison and
+frame options apply. The default scene has a fixed camera, studio lights
+and both arms. The display models use meters and Z up.
+
+```bash
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  --python benchmarks/arm_identification/render_arm.py -- build/arms-demo \
+  --usd --output build/arm-twin
+"$ISAAC_SIM_ROOT/python.sh" benchmarks/arm_identification/isaac_replay.py \
+  build/arm-twin/arms.usdc --headless --positions build/arm-links.csv
+```
+
+Set `ISAAC_SIM_ROOT` to a local standalone installation. Use a clean shell
+without ROS or cmeel library overrides. The headless path steps through
+the authored time codes. The optional CSV records USD link origins relative
+to each display base. Omit `--headless` for looping playback in the GUI.
+The stage replays measured joint motion. It contains no independent PhysX
+controller, collision response or live hardware binding.
+
 ## Use an existing native build
 
 An existing core and Pinocchio installation can also build the benchmark with `cmake -S benchmarks/arm_identification -B build/arm-bench` and `cmake --build build/arm-bench --parallel 2`. In that case, run `run_experiment.py` with `--executable build/arm-bench/arm_identification` and a Python environment containing MuJoCo and NumPy. See the [standalone installation guide](../../README_EN.md#standalone-build).

@@ -10,6 +10,7 @@ For the PM01 and OpenArm simulation quick start, see the [MuJoCo arm identificat
 |---|---|---|
 | `robot_identification` | Arbitrary-DoF datasets, CSV, preprocessing, weighted/ridge/Huber solving, observability, and physical checks | Eigen |
 | `robot_identification_pinocchio` | Fixed-base URDF rigid-body regressor | Pinocchio |
+| [`robot_identification_control`](robot_identification_control/README.md) | Gravity observer with selectable payload | ROS 2 + Pinocchio |
 | `robot_identification_ros2` | Raw `JointState.position/effort` recording and session metadata | ROS 2 |
 | `robot_identification_tools` | Streaming CSV inspection and candidate/review/rollback artifacts | Python standard library |
 
@@ -17,7 +18,7 @@ Recorders and model adapters depend on the identification core. The core builds 
 
 For complete Pinocchio datasets, `backend.BuildProblem(dataset)` reuses call-local scratch. Individual samples and generic backend composition retain `Compute`; see the [Pinocchio backend](robot_identification_pinocchio/README.md).
 
-Core 0.2.18 provides QR base parameters, a full-to-base mapping and constrained Fourier excitation design that compose with the Pinocchio backend. The [end-to-end example](robot_identification/examples/identification_design_example.cpp) covers design, fitting and independent validation; [algorithm and reference notes](docs/parameter-identification.md#参考项目评估与本次实现) describe equations, numerical assumptions and limits. Public interfaces remain compatible; the Pinocchio backend is 0.2.2.
+Core 0.2.18 provides QR base parameters, a full-to-base mapping and constrained Fourier excitation design that compose with the Pinocchio backend. The [end-to-end example](robot_identification/examples/identification_design_example.cpp) covers design, fitting and independent validation; [algorithm and reference notes](docs/parameter-identification.md#参考项目评估与本次实现) describe equations, numerical assumptions and limits. Public interfaces remain compatible; the Pinocchio backend is 0.3.0.
 
 The [actuator-network assessment](docs/parameter-identification.md#执行器动态网络方向) evaluates `sunzhon/actuator_net`; [semi-implicit hybrid identification](docs/parameter-identification.md#半隐式步进与物理学习混合辨识) adds an optional synthetic prototype and documents command/state histories, label units and independent trajectory validation.
 
@@ -59,6 +60,8 @@ With a native Pinocchio development environment, run `./scripts/test.sh build/wi
 Reproduce synthetic solver and Pinocchio assembly measurements with the [standalone benchmarks](benchmarks/README.md).
 
 ## MuJoCo arm identification experiment
+
+[Compensation and visualization](benchmarks/arm_identification/README.md#offline-gravity-compensation) cover static effort export, pose holding with fixed or changing loads, Blender Cycles rendering and Isaac Sim kinematic replay. The [C++ feedforward API](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics) computes gravity, friction and full inverse dynamics. The ROS 2 observer publishes estimates only.
 
 Run point design, MuJoCo data collection, dynamics identification, and independent trajectory replay for the fixed-base PM01 left arm (5 axes) and OpenArm left arm (7 axes). The launcher sets up Pinocchio 4.1.0 and MuJoCo 3.13.0 in an isolated environment.
 
