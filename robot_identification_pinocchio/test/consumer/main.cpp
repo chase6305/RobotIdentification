@@ -1,3 +1,4 @@
+#include <robot_identification_pinocchio/feedforward.h>
 #include <robot_identification_pinocchio/pinocchio_regressor.h>
 
 #include <memory>
@@ -17,6 +18,8 @@ int main() {
     sample.velocity = Eigen::VectorXd::Zero(1);
     sample.acceleration = Eigen::VectorXd::Zero(1);
     sample.torque = Eigen::VectorXd::Zero(1);
+    robot_identification_pinocchio::Feedforward workspace(*model);
+    if (!workspace.Gravity(sample.position, sample.torque) || !sample.torque.isZero()) return 1;
     const auto regressor = backend.Compute(sample);
     robot_identification::Dataset dataset;
     dataset.joint_names = {"joint"};
