@@ -91,6 +91,19 @@ class DynamicsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing inertia"):
             fixed_base_model(path, ARMS["pm01"])
 
+    def test_invalid_joint_links(self):
+        path = self.root / "arm.urdf"
+        xml = """<robot><link name="a"/><link name="b"/>
+          <joint name="j"><parent link="a"/><child link="b"/></joint></robot>"""
+        for role, link in (("parent", "a"), ("child", "b")):
+            valid = f'<{role} link="{link}"/>'
+            for invalid in ("", f"<{role}/>", f'<{role} link="unknown"/>'):
+                with self.subTest(role=role, invalid=invalid):
+                    path.write_text(xml.replace(valid, invalid))
+                    with self.assertRaisesRegex(ValueError,
+                                                f"j: invalid {role} link"):
+                        fixed_base_model(path, ARMS["pm01"])
+
     def test_replay_drive_and_limits(self):
         # M = 1 + 1. The first step reaches v = 1 and q = 0.5.
         # The second torque balances damping, keeping v constant.

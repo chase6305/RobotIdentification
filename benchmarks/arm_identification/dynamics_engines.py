@@ -45,11 +45,19 @@ def fixed_base_model(path, arm):
     """Omit inertia-free fixed end frames that would otherwise gain 1 kg."""
     root = ET.parse(path).getroot()
     links = {link.attrib["name"]: link for link in root.findall("link")}
-    parents = {
-        joint.find("parent").attrib["link"] for joint in root.findall("joint")
-    }
-    for joint in root.findall("joint"):
-        name = joint.find("child").attrib["link"]
+
+    def link_name(joint, role):
+        element = joint.find(role)
+        name = element.get("link") if element is not None else None
+        if name not in links:
+            raise ValueError(
+                f"{joint.get('name')}: invalid {role} link {name!r}")
+        return name
+
+    joints = root.findall("joint")
+    parents = {link_name(joint, "parent") for joint in joints}
+    for joint in joints:
+        name = link_name(joint, "child")
         link = links[name]
         if link.find("inertial") is not None:
             continue
