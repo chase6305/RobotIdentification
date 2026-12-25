@@ -251,6 +251,13 @@ jobs:
             --executable build/arm-identification/benchmark/arm_identification \
             --output build/arm-window-comparison.csv build/arms-rollout-noisy-11
           test "$(wc -l < build/arm-window-comparison.csv)" -eq 37
+      - name: Cross-check the exported arm models with independent URDF readers
+        run: |
+          python -m venv build/arm-engines
+          build/arm-engines/bin/python -m pip install --only-binary=:all: \
+            -r benchmarks/arm_identification/requirements-dynamics.txt
+          build/arm-engines/bin/python benchmarks/arm_identification/check_dynamics.py \
+            build/arms-drive-raw --engine all --output build/arm-dynamics.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -258,6 +265,7 @@ jobs:
           path: |
             build/arms-*/report.json
             build/arm-window-comparison.csv
+            build/arm-dynamics.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:

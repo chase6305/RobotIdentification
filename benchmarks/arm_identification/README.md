@@ -156,6 +156,45 @@ Refit options apply after aggregation. Use `--raw-estimator periodic-fourier-hub
 
 `<arm>` is `pm01` or `openarm`. In the JSON report, `robots.<arm>.fit.physical_arm_fit` contains the whole-arm metrics, `reloaded_mujoco_replay` records position error after reloading, and `robots.<arm>.fit.payload_fit` contains the separate payload estimate.
 
+## Independent dynamics checks
+
+Use this optional check on a completed `--demo` or `--estimate-arm` output.
+It reads the exported URDFs and recorded states on CPU. No new acquisition,
+MuJoCo installation, display or asset checkout is needed for the check.
+
+```bash
+python3.10 -m venv build/arm-engines
+build/arm-engines/bin/python -m pip install --only-binary=:all: \
+  -r benchmarks/arm_identification/requirements-dynamics.txt
+build/arm-engines/bin/python benchmarks/arm_identification/check_dynamics.py \
+  build/arms-demo --engine all --output build/arm-dynamics.json
+```
+
+Use a separate environment because these [optional wheels](requirements-dynamics.txt)
+use a different NumPy version. For a single backend, install the listed NumPy
+and just that engine's wheel. Choose `--engine drake` for Drake MultibodyPlant,
+`--engine dart` for DART via `dartpy`, or `--engine pybullet` for Bullet in DIRECT
+mode. `all` checks all three in one process and shares the CSV reads.
+The optional output path must be new. Results are grouped by arm and engine
+under `robots`. For example, `robots.pm01.drake.max_difference_nm` is the
+largest absolute torque discrepancy against the native prediction.
+
+Each engine evaluates inverse dynamics on the same holdout states. The
+checker restores the fitted rotor inertia and viscous coefficients from the
+tail of `physical_arm_fit.full_parameters` when present. The URDF stores the
+rigid-body terms only. The exporter already folds fixed descendants into the
+moving links. To avoid a default 1 kg mass, the DART and Bullet adapters
+omit the empty fixed PM01 end frame from a temporary model. The source files
+are unchanged.
+
+For reports with replay, the checker uses each engine's mass matrix and
+bias forces with the native semi-implicit integration rule. It checks
+joint limits, effective mass and the reported position errors over the same
+windows. Absolute tolerances are `1e-7` N·m for torque comparisons and
+`1e-7` rad for replay metrics. This tests model transfer and numerical
+agreement in free space. It does not compare contact solvers, native
+time steppers or real hardware.
+
 ## Acquisition and preprocessing options
 
 Use a forward rollout to fit from the simulated derivative states. `--acquisition inverse` selects prescribed-state inverse dynamics. For a clean torque control, set `--torque-noise-nm 0 --outlier-nm 0`.

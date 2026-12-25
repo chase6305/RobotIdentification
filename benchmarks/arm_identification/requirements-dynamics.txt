@@ -1,0 +1,5 @@
+# Optional offline URDF checks. Install separately from the benchmark.
+numpy==1.26.4
+drake==1.51.1
+dartpy==6.20.0
+pybullet==3.2.7
