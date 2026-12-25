@@ -11,21 +11,35 @@ from reference_plan import ARMS
 from simulation import ArmDynamics
 
 
+class Gravity:
+    """Static inverse dynamics with a private zero-velocity workspace."""
+
+    def __init__(self, arm):
+        self.arm = arm
+        self.data = mujoco.MjData(arm.model)
+
+    def evaluate(self, pose):
+        """Return model gravity in requested order, valid until the next call."""
+        model, data = self.arm.model, self.data
+        data.qpos[self.arm.positions] = pose
+        # At rest all velocity terms stay zero. Only refresh the transforms
+        # and subtree centers of mass needed for the bias pass of RNE.
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        mujoco.mj_rne(model, data, 0, data.qfrc_bias)
+        return data.qfrc_bias[self.arm.dofs]
+
+
 def holding_torques(arm, positions):
     """Return g(q) in the requested joint order, in N m."""
     q = np.asarray(positions, dtype=float)
     model = arm.model
     if q.ndim != 2 or q.shape[1] != model.nq or not np.isfinite(q).all():
         raise ValueError("expected one finite angle per joint and pose")
-    data = mujoco.MjData(model)
-    data.qvel[:] = 0.
+    gravity = Gravity(arm)
     result = np.empty_like(q)
     for i, pose in enumerate(q):
-        data.qpos[arm.positions] = pose
-        # At rest the Coriolis and centrifugal terms vanish. Read only
-        # the bias, excluding actuator, passive and constraint forces.
-        mujoco.mj_forward(model, data)
-        result[i] = data.qfrc_bias[arm.dofs]
+        result[i] = gravity.evaluate(pose)
     if not np.isfinite(result).all():
         raise ValueError("non-finite gravity compensation")
     return result

@@ -8,54 +8,59 @@ import mujoco
 import numpy as np
 
 from capture_io import dataset_header, output_directory, read_motion, write_dataset
+from gravity_compensation import Gravity
 from reference_plan import ARMS
 from simulation import ArmDynamics, configure_integrator
 
 
 def simulate(plants, controllers, target, steps, effort, parent, center):
     """Each schedule entry starts at a step and retains q and v at switches."""
-    q = target.copy()
-    v = np.zeros_like(q)
-    rows = []
+    n = len(target)
+    trace = np.empty((steps + 1, 2 * n + 2))
+    trace[:, 0] = np.arange(steps + 1) * plants[0].model.opt.timestep
+    positions = trace[:, 1:1 + n]
+    applied = trace[:, 1 + n:-1]
+    q, v = target, np.zeros_like(target)
+    lower = -effort
     saturation = 0
     for step in range(steps + 1):
         if step in plants:
             plant = plants[step]
             model = plant.model
             data = mujoco.MjData(model)
+            data.qpos[plant.positions] = q
+            data.qvel[plant.dofs] = v
             body = data.body(parent)
+            z, axis = body.xpos, body.xmat[6:]
+            warnings = data.warning.number
         if step in controllers:
             controller = controllers[step]
-            if controller is not None:
-                bias = mujoco.MjData(controller.model)
-        data.qpos[plant.positions] = q
-        data.qvel[plant.dofs] = v
-        # Common PD gains in N m/rad and N m s/rad.
+            gravity = Gravity(controller) if controller is not None else None
+        # Save the state before stepping, since q and v can alias the plant.
+        positions[step] = q
         command = 30. * (target - q) - 1.8 * v
-        if controller is not None:
-            bias.qpos[controller.positions] = q
-            mujoco.mj_forward(controller.model, bias)
-            command += bias.qfrc_bias[controller.dofs]
-        if not np.isfinite(command).all():
-            raise ValueError("invalid holding torque")
-        tau = np.clip(command, -effort, effort)
-        data.qfrc_applied[plant.dofs] = tau
+        if gravity is not None:
+            command += gravity.evaluate(q)
+        if not (np.abs(command) <= effort).all():
+            if not np.isfinite(command).all():
+                raise ValueError("invalid holding torque")
+            np.clip(command, lower, effort, out=command)
+            saturation += int(step < steps)
+        applied[step] = command
+        data.qfrc_applied[plant.dofs] = command
         # Forward kinematics from mj_step describe the pre-integration pose.
         if step < steps:
-            saturation += int(np.any(tau != command))
             mujoco.mj_step(model, data)
         else:
             mujoco.mj_forward(model, data)
-        if data.nefc or data.warning.number.any():
+        if data.nefc or warnings.any():
             raise ValueError(f"constraint or simulation warning at step {step}")
-        height = body.xpos[2] + body.xmat[6:] @ center
-        rows.append([step * model.opt.timestep, *q, *tau, height])
-        q = data.qpos[plant.positions].copy()
-        v = data.qvel[plant.dofs].copy()
-    trace = np.asarray(rows)
+        trace[step, -1] = z[2] + axis @ center
+        # Non-contiguous selections gather a copy, so read after integration.
+        q, v = data.qpos[plant.positions], data.qvel[plant.dofs]
     if not np.isfinite(trace).all():
         raise ValueError("non-finite simulation trace")
-    errors = trace[:, 1:1 + len(q)] - target
+    errors = positions - target
     drop = (trace[0, -1] - trace[:, -1]) * 1000
     return trace, dict(peak_drop_mm=float(np.max(drop)),
                        peak_height_error_mm=float(np.max(abs(drop))),
