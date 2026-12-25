@@ -488,6 +488,13 @@ select a single arm. Use `--first 1 --last 1 --width 640 --samples 4`
 for a preview. PNG output skips existing frames, so choose a fresh folder
 if any inputs or settings change.
 
+For a fresh PNG export, `--reuse-stills` copies consecutive frames only
+when all interpolated joint angles and load visibility are unchanged.
+The first requested frame is always rendered, even in a partial range.
+This option assumes a static studio, deterministic sampling and assets
+without independent animation. Reused files retain the source PNG metadata.
+Use the default mode for resuming existing folders or exporting USD.
+
 For a three-column comparison, the order is feedback only, nominal gravity,
 then the fitted payload model (whole-arm fit if no payload fit exists).
 Use `--trace build/openarm-hold/feedback.csv` in place of `--comparison` to
@@ -517,7 +524,7 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
   --python "$arm/render_arm.py" -- build/arms-demo --robot openarm \
   --columns build/switch-0/identified_payload.csv \
     build/switch-50/identified_payload.csv build/switch-100/identified_payload.csv \
-  --output build/delay-frames
+  --reuse-stills --output build/delay-frames
 ```
 
 ### Isaac Sim kinematic replay

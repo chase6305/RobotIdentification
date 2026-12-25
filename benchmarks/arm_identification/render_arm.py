@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import shutil
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -148,21 +149,31 @@ def read_trace(path, names):
     return times, rows
 
 
-def animate(motors, box, trace, fps, attach, detach):
+def animate(motors, box, trace, fps, attach, detach, changes):
     times, rows = trace
     count = max(1, round(times[-1] * fps))
+    previous = None
     for i in range(count):
         t = i / fps
         right = min(len(times) - 1, bisect.bisect_right(times, t))
         left = right - 1
         weight = (t - times[left]) / (times[right] - times[left])
-        for motor, a, b in zip(motors, rows[left], rows[right], strict=True):
-            motor.rotation_axis_angle[0] = a + weight * (b - a)
+        angles = tuple(a + weight * (b - a)
+                       for a, b in zip(rows[left], rows[right], strict=True))
+        visible = visible_at(t, attach, detach)
+        if changes is not None:
+            # Union across rigs: even one moving joint or load event must render.
+            state = (angles, visible)
+            if state != previous:
+                changes.add(i + 1)
+            previous = state
+        for motor, angle in zip(motors, angles, strict=True):
+            motor.rotation_axis_angle[0] = angle
             motor.keyframe_insert(data_path="rotation_axis_angle",
                                   index=0,
                                   frame=i + 1)
         if box is not None and (attach is not None or detach is not None):
-            box.hide_render = not visible_at(t, attach, detach)
+            box.hide_render = not visible
             box.keyframe_insert(data_path="hide_render", frame=i + 1)
     return count
 
@@ -286,6 +297,29 @@ def animate_usd_loads(path, fps, attach, detach, count):
     stage.GetRootLayer().Save()
 
 
+def render_stills(scene, changes):
+    """Render contiguous moving spans and copy exact repeats in a fresh folder."""
+    first, last = scene.frame_start, scene.frame_end
+    reused = 0
+    while first <= last:
+        end = first
+        while end < last and end + 1 in changes:
+            end += 1
+        scene.frame_end = end
+        scene.frame_start = first
+        if "FINISHED" not in bpy.ops.render.render(animation=True):
+            raise RuntimeError("animation render failed")
+        source = Path(scene.render.frame_path(frame=end))
+        first = end + 1
+        while first <= last and first not in changes:
+            target = Path(scene.render.frame_path(frame=first))
+            with source.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            first += 1
+            reused += 1
+    print(f"Reused {reused} still frames", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -315,6 +349,10 @@ def main():
         help=
         "export an animated OpenUSD stage to a new directory and skip PNG rendering"
     )
+    parser.add_argument(
+        "--reuse-stills",
+        action="store_true",
+        help="copy unchanged adjacent PNGs in a new output directory")
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--samples", type=int, default=32)
@@ -323,6 +361,8 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     if not 1 <= args.fps <= 120 or not 320 <= args.width <= 7680 or not 1 <= args.samples <= 1024:
         parser.error("invalid output settings")
+    if args.reuse_stills and (args.usd or args.output.exists()):
+        parser.error("--reuse-stills requires a new PNG output directory")
     report = json.loads((args.directory / "report.json").read_text())
     names = ("pm01", "openarm") if args.robot == "both" else (args.robot,)
     columns = args.columns
@@ -386,6 +426,7 @@ def main():
             runs.append((name, offset, args.trace or
                          args.directory / name / "holdout_dense.csv"))
     counts = []
+    changes = set() if args.reuse_stills else None
     for index, (name, offset, trace) in enumerate(runs):
         root, motors, box = rig(args, report, name, offset)
         if args.columns:
@@ -405,7 +446,7 @@ def main():
                 parser.error("columns must start at the same joint positions")
         counts.append(
             animate(motors, None if args.usd else box, data, args.fps, attach,
-                    detach))
+                    detach, changes))
     studio(scene)
     scene.frame_start, scene.frame_end = args.first, args.last or counts[0]
     if len(set(counts)
@@ -436,8 +477,11 @@ def main():
         if attach is not None or detach is not None:
             animate_usd_loads(target, args.fps, attach, detach, len(runs))
         return
-    args.output.mkdir(parents=True, exist_ok=True)
-    bpy.ops.render.render(animation=True)
+    args.output.mkdir(parents=True, exist_ok=not args.reuse_stills)
+    if args.reuse_stills:
+        render_stills(scene, changes)
+    else:
+        bpy.ops.render.render(animation=True)
 
 
 if __name__ == "__main__":
