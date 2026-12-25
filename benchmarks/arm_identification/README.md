@@ -499,6 +499,27 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
   --robot openarm --comparison build/openarm-switch --output build/hold-frames
 ```
 
+Use `--columns LEFT CENTER RIGHT` instead of `--comparison` to select
+three synchronized CSVs from separate comparison runs. Each file must
+belong to a result in its directory's `comparison.json`. The renderer
+checks the robot, holdout pose, starting positions, time grid and payload
+event steps. Use the same source capture for all columns. The controller
+and compensation delay may differ. The displayed load follows the plant
+events, including during the delay.
+
+```bash
+for ms in 0 50 100; do
+  "$py" "$arm/compare_gravity.py" build/arms-demo --robot openarm \
+    --attach-at 0.5 --detach-at 1.5 --switch-delay "${ms}e-3" \
+    --output "build/switch-$ms"
+done
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  --python "$arm/render_arm.py" -- build/arms-demo --robot openarm \
+  --columns build/switch-0/identified_payload.csv \
+    build/switch-50/identified_payload.csv build/switch-100/identified_payload.csv \
+  --output build/delay-frames
+```
+
 ### Isaac Sim kinematic replay
 
 Use `--usd` to create an animated OpenUSD scene in a new directory.

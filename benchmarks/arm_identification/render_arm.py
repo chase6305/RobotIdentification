@@ -300,6 +300,11 @@ def main():
         "--comparison",
         type=Path,
         help="render three columns from compare_gravity.py for one robot")
+    choice.add_argument(
+        "--columns",
+        type=Path,
+        nargs=3,
+        help="three synchronized comparison CSVs, left to right")
     choice.add_argument("--trace",
                         type=Path,
                         help="comparison CSV for one robot")
@@ -320,7 +325,8 @@ def main():
         parser.error("invalid output settings")
     report = json.loads((args.directory / "report.json").read_text())
     names = ("pm01", "openarm") if args.robot == "both" else (args.robot,)
-    if (args.trace or args.comparison) and len(names) != 1:
+    columns = args.columns
+    if (args.trace or args.comparison or columns) and len(names) != 1:
         parser.error("select one robot for a gravity comparison")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -339,11 +345,22 @@ def main():
     scene.render.filepath = str(args.output.resolve() / "frame_")
     runs = []
     attach = detach = None
-    if args.trace or args.comparison:
-        folder = args.comparison or args.trace.parent
+    if args.trace or args.comparison or columns:
+        folder = args.comparison or (args.trace or columns[0]).parent
         meta = json.loads((folder / "comparison.json").read_text())
         if meta["robot"] != args.robot:
             parser.error("comparison robot does not match selection")
+        if columns:
+            fields = ("robot", "pose", "steps", "timestep_s", "attach_step",
+                      "detach_step")
+            for path in columns:
+                info = json.loads((path.parent / "comparison.json").read_text())
+                if any(k not in info or info[k] != meta.get(k) for k in fields):
+                    parser.error(
+                        "columns must share the same robot, pose, grid and load events"
+                    )
+                if path.stem not in info["results"]:
+                    parser.error(f"missing comparison result for {path}")
         if meta["attach_step"] is not None:
             attach = meta["timestep_s"] * meta["attach_step"]
         if meta.get("detach_step") is not None:
@@ -351,11 +368,16 @@ def main():
     if args.comparison:
         fitted = "identified_payload" if "identified_payload" in meta[
             "results"] else "identified_arm"
-        for index, mode in enumerate(("feedback", "nominal", fitted)):
+        columns = [
+            args.comparison / (mode + ".csv")
+            for mode in ("feedback", "nominal", fitted)
+        ]
+    if columns:
+        for index, path in enumerate(columns):
             y = .82 * (index - 1)
             offset = (0., y - .19,
                       .015) if args.robot == "pm01" else (0., y + .09, -.23)
-            runs.append((args.robot, offset, args.comparison / (mode + ".csv")))
+            runs.append((args.robot, offset, path))
     else:
         for name in names:
             offset = (0., -.72, .015) if name == "pm01" else (0., .68, -.27)
@@ -364,12 +386,23 @@ def main():
             runs.append((name, offset, args.trace or
                          args.directory / name / "holdout_dense.csv"))
     counts = []
-    for name, offset, trace in runs:
+    for index, (name, offset, trace) in enumerate(runs):
         root, motors, box = rig(args, report, name, offset)
-        if args.comparison:
+        if args.columns:
+            root.name = f"{name}_{index+1}_{trace.stem}"
+        elif args.comparison:
             root.name = name + "_" + trace.stem
         mount(root)
         data = read_trace(trace, report["robots"][name]["joint_names"])
+        if args.columns:
+            times, poses = data
+            if (len(times) != meta["steps"] + 1 or any(
+                    t != i * meta["timestep_s"] for i, t in enumerate(times))):
+                parser.error(f"unexpected time grid in {trace}")
+            if index == 0:
+                initial = poses[0]
+            elif poses[0] != initial:
+                parser.error("columns must start at the same joint positions")
         counts.append(
             animate(motors, None if args.usd else box, data, args.fps, attach,
                     detach))
@@ -378,12 +411,12 @@ def main():
     if len(set(counts)
           ) != 1 or not 1 <= scene.frame_start <= scene.frame_end <= counts[0]:
         parser.error("invalid range or mismatched durations")
-    if args.comparison:
+    if columns:
         scene.camera.location = (3., 0., .66)
         scene.camera.rotation_euler = (-scene.camera.location).to_track_quat(
             "-Z", "Y").to_euler()
     fit_camera(scene, counts[0])
-    if args.comparison:
+    if columns:
         scene.camera.data.ortho_scale = max(scene.camera.data.ortho_scale, 2.46)
         scene.camera.location.y = 0.
     scene.frame_set(scene.frame_start)
