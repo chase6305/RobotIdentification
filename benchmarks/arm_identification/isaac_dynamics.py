@@ -3,7 +3,6 @@
 import argparse
 import csv
 import json
-import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -191,22 +190,8 @@ if __name__ == "__main__":
     if args.output.exists():
         parser.error("choose a new output directory")
     sys.argv = sys.argv[:1]
-    from isaacsim import SimulationApp
-    root = Path(os.environ["ISAAC_PATH"])
-    kit_args = ["--/app/useFabricSceneDelegate=false"]
-    for folder in ("exts", "extscache"):
-        kit_args.extend(["--ext-folder", str(root / folder)])
-    for extension in ("omni.kit.loop", "omni.kit.usd.layers",
-                      "omni.kit.usd.mdl", "omni.materialx.libs", "omni.usd",
-                      "omni.physx", "omni.physx.tensors"):
-        kit_args.extend(["--enable", extension])
-    app = SimulationApp(
-        {
-            "headless": True,
-            "limit_cpu_threads": 2,
-            "extra_args": kit_args
-        },
-        experience=None)
+    from isaac_runtime import headless_app
+    app = headless_app(2, "omni.physx", "omni.physx.tensors")
     try:
         from capture_io import output_directory
         with output_directory(args.output, staging_prefix=".physx-") as stage:

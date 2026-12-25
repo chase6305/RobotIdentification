@@ -474,9 +474,11 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
 ```
 
 Set `ISAAC_SIM_ROOT` to a local standalone installation. Use a clean shell
-without ROS or cmeel library overrides. The headless path steps through
-the authored time codes. The optional CSV records USD link origins relative
-to each display base. Omit `--headless` for looping playback in the GUI.
+without ROS or cmeel library overrides. The headless path loads USD and the timeline
+without the viewport or RTX shader compilation. It verifies the timeline at
+each authored frame. The optional CSV records USD link origins relative to
+each display base in meters, ordered by time and then base name.
+Omit `--headless` for looping playback in the GUI.
 The stage replays measured joint motion. It contains no independent PhysX
 controller, collision response or live hardware binding.
 

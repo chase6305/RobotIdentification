@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import math
 from pathlib import Path
 import sys
 
@@ -22,7 +23,8 @@ def sample_stage(stage, output):
         if p.GetName().split("_")[0] in ("pm01", "openarm")
     ]
     frames = []
-    for base in bases:
+    # USD loaders can enumerate sibling display bases in a different order.
+    for base in sorted(bases, key=lambda prim: prim.GetName()):
         for prim in Usd.PrimRange(base):
             if prim.IsA(UsdGeom.Xform) and prim != base and UsdGeom.Xformable(
                     prim).TransformMightBeTimeVarying():
@@ -61,16 +63,16 @@ def main():
         parser.error("choose a new positions file")
     # Kit also reads argv. Keep the replay options local to this script.
     sys.argv = sys.argv[:1]
-    from isaacsim import SimulationApp
-    config = {
-        "headless": args.headless,
-        "multi_gpu": False,
-        "limit_cpu_threads": args.threads,
-        "disable_viewport_updates": args.headless
-    }
     if args.headless:
-        config.update(renderer="MinimalRendering", width=320, height=180)
-    app = SimulationApp(config)
+        from isaac_runtime import headless_app
+        app = headless_app(args.threads, "omni.timeline")
+    else:
+        from isaacsim import SimulationApp
+        app = SimulationApp({
+            "headless": False,
+            "multi_gpu": False,
+            "limit_cpu_threads": args.threads
+        })
     try:
         import omni.usd
         import omni.timeline
@@ -88,6 +90,11 @@ def main():
             for index in range(first, last + 1):
                 timeline.set_current_time(index / fps)
                 app.update()
+                if not math.isclose(timeline.get_current_time(),
+                                    index / fps,
+                                    rel_tol=0.,
+                                    abs_tol=1e-6):
+                    raise RuntimeError(f"timeline missed frame {index}")
             print(f"Replayed {last-first+1} frames", flush=True)
         else:
             from omni.kit.viewport.utility import get_active_viewport
