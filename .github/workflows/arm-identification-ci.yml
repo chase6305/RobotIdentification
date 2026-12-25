@@ -267,6 +267,8 @@ jobs:
             --executable build/arm-identification/benchmark/arm_identification \
             --output build/arm-window-comparison.csv build/arms-rollout-noisy-11
           test "$(wc -l < build/arm-window-comparison.csv)" -eq 37
+      - name: Verify gravity compensation and payload changes
+        run: build/arm-identification/venv/bin/python benchmarks/arm_identification/check_gravity.py build/arms-drive-raw
       - name: Cross-check the exported arm models with independent URDF readers
         run: |
           python -m venv build/arm-engines
