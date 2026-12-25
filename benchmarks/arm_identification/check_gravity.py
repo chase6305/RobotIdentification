@@ -1,6 +1,7 @@
 """Regression checks on the benchmark demo, including a payload cycle."""
 
 import argparse
+import csv
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,52 @@ from capture_io import read_motion
 from compare_gravity import compare
 from gravity_compensation import export
 from reference_plan import ARMS
+from sweep_gravity import sweep
+
+
+def check_sweep(directory, name, output):
+    ref = {}
+    for label in ("cycle", "delayed"):
+        report = json.loads((output / label / "comparison.json").read_text())
+        ref[report.get("switch_delay_steps", 0)] = report["results"]
+    delay = max(ref)
+    folder = output / "sweep"
+    sweep(directory,
+          folder,
+          name,
+          attach=.5,
+          detach=1.5,
+          stop=3,
+          stride=2,
+          max_delay_steps=delay,
+          delay_stride=delay)
+    with (folder / "trials.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    with (folder / "summary.csv").open() as stream:
+        groups = list(csv.DictReader(stream))
+    # Two poses, four controllers at zero delay, two at nonzero delay.
+    if len(rows) != 12 or len(groups) != 6:
+        raise ValueError("unexpected sweep size")
+    for group in groups:
+        lag = int(group["delay_steps"])
+        key = group["controller"]
+        trials = [
+            r for r in rows
+            if int(r["delay_steps"]) == lag and r["controller"] == key
+        ]
+        if [r["pose"] for r in trials] != ["0", "2"]:
+            raise ValueError("unexpected holdout selection")
+        for metric, expected in ref[lag][key].items():
+            if float(trials[0][metric]) != expected:
+                raise ValueError(f"sweep mismatch for {key} {metric}")
+        peaks = [float(r["peak_height_error_mm"]) for r in trials]
+        actual = [
+            float(group[k])
+            for k in ("median_peak_mm", "p95_peak_mm", "worst_peak_mm")
+        ]
+        np.testing.assert_allclose(actual, np.percentile(peaks, [50, 95, 100]))
+        if int(group["worst_pose"]) != 2 * np.argmax(peaks):
+            raise ValueError("wrong worst pose")
 
 
 def check(directory, name, output):
@@ -83,6 +130,8 @@ def check(directory, name, output):
                         np.max(abs(delta[1 + len(joints):-1])) < .05):
                     raise ValueError(
                         f"{name} invalid payload transition at {step}")
+
+    check_sweep(directory, name, output)
 
 
 if __name__ == "__main__":

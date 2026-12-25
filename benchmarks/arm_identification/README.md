@@ -432,6 +432,38 @@ switch steps, downward excursion, maximum absolute height deviation,
 signed final drop, joint errors and saturation count. A negative final
 drop means the point rose.
 
+### Sweep holdout poses and load signal delays
+
+Use `sweep_gravity.py` when only peak errors and aggregate statistics are
+needed. For example, run 80 poses at four compensation delays (0, 10, 20
+and 30 integration steps) with the same payload cycle as above.
+
+```bash
+"$py" "$arm/sweep_gravity.py" build/arms-demo --robot openarm \
+  --start 0 --stop 400 --stride 5 --attach-at 0.5 --detach-at 1.5 \
+  --max-delay-steps 30 --delay-stride 10 --output build/openarm-sweep
+```
+
+The holdout range excludes `--stop` and defaults to all rows. The default
+maximum delay is zero. A positive maximum requires a load event. The delay
+grid starts at zero and includes each multiple of the stride up to the
+maximum. The last event plus the maximum must precede the final step.
+For each pose, the feedback and nominal baselines run only once, at zero
+delay. Each fitted model runs once per pose and delay. Work grows with
+the product of pose count, delay count and simulation duration.
+
+- `report.json` records the selected ranges, event steps and time base.
+- `trials.csv` contains the single-run metrics for every tested case.
+- `summary.csv` gives the median, 95th percentile and worst peak absolute
+  height deviation in mm for each controller and delay. It also records the
+  first worst holdout index and the total number of clipped integration
+  steps. Use `compare_gravity.py` with that pose and the row's `delay_s`
+  as `--switch-delay` to inspect the full trace.
+
+The sweep loads the models once, resets each simulation and writes results
+incrementally in a temporary directory. A failed simulation aborts the
+sweep and reports the pose, controller and delay.
+
 ### Render and export with Blender
 
 Use a full HumanoidAssets checkout including the visual GLBs for the same

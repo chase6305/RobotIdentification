@@ -1,6 +1,7 @@
 """Compare static pose holding with identical feedback on a simulated plant."""
 
 import argparse
+from dataclasses import dataclass
 import json
 from pathlib import Path
 
@@ -70,14 +71,41 @@ def simulate(plants, controllers, target, steps, effort, parent, center):
                        saturated_steps=saturation)
 
 
-def compare(directory,
-            output,
-            name,
-            seconds,
-            pose,
-            attach,
-            detach=None,
-            switch_delay=0.):
+@dataclass(frozen=True)
+class HoldingExperiment:
+    targets: np.ndarray
+    plants: dict
+    controllers: dict
+    effort: np.ndarray
+    parent: str
+    center: np.ndarray
+    steps: int
+    timestep: float
+    attach_step: int | None
+    detach_step: int | None
+
+    def schedules(self, delay):
+        """Shift only fitted model changes. Keep the initial model at step 0."""
+        if delay < 0:
+            raise ValueError("switch delay cannot be negative")
+        if delay and len(self.plants) == 1:
+            raise ValueError("switch delay requires a payload change")
+        if max(self.plants) + delay >= self.steps:
+            raise ValueError(
+                "delayed compensation must start before the final step")
+        return {
+            key: {
+                (k + delay if k else 0): model for k, model in schedule.items()
+            } for key, schedule in self.controllers.items()
+        }
+
+    def run(self, pose, schedule):
+        return simulate(self.plants, schedule, self.targets[pose], self.steps,
+                        self.effort, self.parent, self.center)
+
+
+def prepare(directory, name, seconds, attach, detach):
+    """Load the capture and assemble the zero-delay schedules once."""
     joints = ARMS[name].joints
     root = directory / name
     robot = json.loads((directory / "report.json").read_text())["robots"][name]
@@ -86,17 +114,19 @@ def compare(directory,
     if tuple(robot["joint_names"]) != joints:
         raise ValueError("unexpected joint order")
     motion = read_motion(root / "holdout.csv", joints)
-    if not 0 <= pose < len(motion) or not 0. < seconds <= 30.:
-        raise ValueError("invalid pose index or duration (0, 30] seconds")
-    target = motion[pose, 1:1 + len(joints)]
+    if not 0. < seconds <= 30.:
+        raise ValueError("expected duration in (0, 30] seconds")
+    targets = motion[:, 1:1 + len(joints)]
     loaded = ArmDynamics.from_mjb(root / "truth.mjb", joints)
     dt = loaded.model.opt.timestep
+    if not np.isfinite(dt) or dt <= 0.:
+        raise ValueError("invalid plant timestep")
     steps = round(seconds / dt)
     if not 1 <= steps <= 100000:
         raise ValueError("expected 1 to 100000 integration steps")
-    effort = np.asarray(robot["joint_effort_limits_nm"])
-    if effort.shape != target.shape or not np.isfinite(effort).all() or np.any(
-            effort <= 0):
+    effort = np.asarray(robot["joint_effort_limits_nm"], dtype=float)
+    if (effort.shape != targets.shape[1:] or not np.isfinite(effort).all() or
+            np.any(effort <= 0)):
         raise ValueError("invalid effort limits")
     nominal = ArmDynamics.from_urdf(root / "nominal.urdf", joints)
     plants = {0: loaded}
@@ -112,14 +142,6 @@ def compare(directory,
     on, off = event_step(attach), event_step(detach)
     if on is not None and off is not None and on >= off:
         raise ValueError("attachment must precede detachment")
-    if not 0. <= switch_delay < seconds:
-        raise ValueError("switch delay must be in [0, duration)")
-    delay = round(switch_delay / dt)
-    if switch_delay and on is None and off is None:
-        raise ValueError("switch delay requires attachment or detachment")
-    if any(k is not None and k + delay >= steps for k in (on, off)):
-        raise ValueError(
-            "delayed compensation must start before the final step")
     if on is not None or off is not None:
         drive = np.column_stack([
             loaded.model.dof_armature[loaded.dofs],
@@ -136,26 +158,49 @@ def compare(directory,
         if path.exists():
             fitted = ArmDynamics.from_mjcf(path, joints)
             modes[key] = {
-                (k + delay if k else 0): fitted if plant is loaded else nominal
+                k: fitted if plant is loaded else nominal
                 for k, plant in plants.items()
             }
     if len(modes) == 2:
         raise ValueError("export a fitted arm or payload first")
+    center = np.asarray(robot["payload_center_xyz_m"], dtype=float)
+    if center.shape != (3,) or not np.isfinite(center).all():
+        raise ValueError("invalid payload center")
+    return HoldingExperiment(targets, plants, modes, effort,
+                             robot["payload_parent"], center, steps, dt, on,
+                             off)
+
+
+def compare(directory,
+            output,
+            name,
+            seconds,
+            pose,
+            attach,
+            detach=None,
+            switch_delay=0.):
+    experiment = prepare(directory, name, seconds, attach, detach)
+    if not 0 <= pose < len(experiment.targets):
+        raise ValueError("invalid pose index")
+    if not 0. <= switch_delay < seconds:
+        raise ValueError("switch delay must be in [0, duration)")
+    if switch_delay and attach is None and detach is None:
+        raise ValueError("switch delay requires attachment or detachment")
+    delay = round(switch_delay / experiment.timestep)
+    modes = experiment.schedules(delay)
+    joints = ARMS[name].joints
     results = {}
     header = dataset_header(joints, ("q", "tau")) + ["height_m"]
     with output_directory(output, staging_prefix=".gravity-") as stage:
         for key, schedule in modes.items():
-            trace, results[key] = simulate(
-                plants, schedule, target, steps,
-                effort, robot["payload_parent"],
-                np.array(robot["payload_center_xyz_m"]))
+            trace, results[key] = experiment.run(pose, schedule)
             write_dataset(stage / (key + ".csv"), trace, header)
         report = dict(robot=name,
                       pose=pose,
-                      timestep_s=dt,
-                      steps=steps,
-                      attach_step=on,
-                      detach_step=off,
+                      timestep_s=experiment.timestep,
+                      steps=experiment.steps,
+                      attach_step=experiment.attach_step,
+                      detach_step=experiment.detach_step,
                       results=results)
         if switch_delay:
             report["switch_delay_steps"] = delay
