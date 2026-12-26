@@ -88,7 +88,7 @@ python3 -m pip install -r requirements-dev.txt
 
 给生成命令加上 `--jobs 2` 可以并行生成两套独立的左臂轨迹。单独校验点位只需 Python 和 NumPy，可运行 `python3 benchmarks/arm_identification/check_points.py build/arm-points --robot both --sample-count 401`。
 
-结果见 `build/arms-demo/report.json`，两条臂的点位、原始数据和 URDF、MJCF、MJB 模型分别保存在 `pm01/` 和 `openarm/`。每次运行使用新的输出目录。`--refit` 可用已有采集重跑辨识。[默认结果](benchmarks/arm_identification/README.md#default-demo-results) · [输出文件](benchmarks/arm_identification/README.md#outputs) · [重拟合](benchmarks/arm_identification/README.md#refit-a-capture)
+结果见 `build/arms-demo/report.json`，两条臂的点位、原始数据和 URDF、MJCF、MJB 模型分别保存在 `pm01/` 和 `openarm/`。每次运行使用新的输出目录。`--refit` 可用已有采集重跑辨识。[建模说明](docs/mujoco-arm-modeling.md) · [默认结果](benchmarks/arm_identification/README.md#default-demo-results) · [输出文件](benchmarks/arm_identification/README.md#outputs) · [重拟合](benchmarks/arm_identification/README.md#refit-a-capture)
 
 可用 [Drake、DART 或 PyBullet 离线复核](benchmarks/arm_identification/README.md#independent-dynamics-checks) 已导出的整臂模型。检查器在相同留出点上对比关节扭矩，有回放记录时还会复核位置误差。可选依赖单独安装，默认演示环境不变。
 
