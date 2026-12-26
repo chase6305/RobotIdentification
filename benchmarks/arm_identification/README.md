@@ -683,6 +683,25 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
   --reuse-stills --output build/delay-frames
 ```
 
+To compare **pickup times** on the same moving reference, add
+`--vary-load-times` to `--columns`. Each run must have an interior pickup
+and release, with the same carry duration in integration steps. The
+three columns keep separate load visibility schedules in PNG and USD.
+The default still requires identical events. The following runs use the
+same feedback, full feedforward, and controller delays.
+
+```bash
+for at in 0.5 1.5 4.5; do
+  "$py" "$arm/compare_tracking.py" build/arms-demo --robot pm01 \
+    --attach-at "$at" --detach-at "$("$py" -c "print($at+1)")" \
+    --switch-delay 0.05 --output "build/pick-$at"
+done
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  --python benchmarks/arm_identification/render_arm.py -- build/arms-demo \
+  --robot pm01 --columns build/pick-0.5/full.csv build/pick-1.5/full.csv \
+  build/pick-4.5/full.csv --vary-load-times --output build/pick-frames
+```
+
 ### Isaac Sim kinematic replay
 
 Use `--usd` to create an animated OpenUSD scene in a new directory.

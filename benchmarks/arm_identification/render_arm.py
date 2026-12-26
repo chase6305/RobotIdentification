@@ -273,7 +273,7 @@ def visible_at(t, attach, detach):
     return (attach is None or t >= attach) and (detach is None or t < detach)
 
 
-def animate_usd_loads(path, fps, attach, detach, count):
+def animate_usd_loads(path, fps, schedules):
     # Blender may omit a visibility change when a render starts hidden.
     from pxr import Usd, UsdGeom
     stage = Usd.Stage.Open(str(path))
@@ -281,9 +281,17 @@ def animate_usd_loads(path, fps, attach, detach, count):
         p for p in stage.Traverse()
         if p.IsA(UsdGeom.Xform) and p.GetName().startswith("Fitted_load")
     ]
-    if len(loads) != count:
-        raise ValueError("missing payload in USD scene")
+    # Export order need not match the order of --columns. Resolve the
+    # load through its owning display base, keeping the three clocks distinct.
+    world = stage.GetPrimAtPath("/World")
+    remaining = dict(schedules)
     for prim in loads:
+        base = prim
+        while base and base.GetParent() != world:
+            base = base.GetParent()
+        if not base or base.GetName() not in remaining:
+            raise ValueError("unexpected or repeated payload in USD scene")
+        attach, detach = remaining.pop(base.GetName())
         visibility = UsdGeom.Imageable(prim).CreateVisibilityAttr()
         last = None
         for index in range(int(stage.GetStartTimeCode()),
@@ -294,6 +302,8 @@ def animate_usd_loads(path, fps, attach, detach, count):
                     UsdGeom.Tokens.inherited
                     if shown else UsdGeom.Tokens.invisible, Usd.TimeCode(index))
                 last = shown
+    if remaining:
+        raise ValueError("missing payload in USD scene")
     stage.GetRootLayer().Save()
 
 
@@ -340,6 +350,12 @@ def main():
         type=Path,
         nargs=3,
         help="three synchronized comparison CSVs, left to right")
+    parser.add_argument(
+        "--vary-load-times",
+        action="store_true",
+        help=
+        "allow --columns to compare different pickup times for the same carry duration"
+    )
     choice.add_argument("--trace",
                         type=Path,
                         help="comparison CSV for one robot")
@@ -367,6 +383,8 @@ def main():
     report = json.loads((args.directory / "report.json").read_text())
     names = ("pm01", "openarm") if args.robot == "both" else (args.robot,)
     columns = args.columns
+    if args.vary_load_times and not columns:
+        parser.error("--vary-load-times requires --columns")
     if (args.trace or args.comparison or columns) and len(names) != 1:
         parser.error("select one robot for a comparison")
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -386,6 +404,7 @@ def main():
     scene.render.filepath = str(args.output.resolve() / "frame_")
     runs = []
     attach = detach = None
+    events = []
     if args.trace or args.comparison or columns:
         folder = args.comparison or (args.trace or columns[0]).parent
         meta = json.loads((folder / "comparison.json").read_text())
@@ -394,14 +413,29 @@ def main():
         if columns:
             reference = "reference_sha256" if "full" in meta[
                 "results"] else "pose"
-            fields = ("robot", reference, "steps", "timestep_s", "attach_step",
-                      "detach_step")
+            fields = ("robot", reference, "steps", "timestep_s")
+            if not args.vary_load_times:
+                fields += ("attach_step", "detach_step")
+            elif reference != "reference_sha256":
+                parser.error("--vary-load-times requires moving references")
             for path in columns:
                 info = json.loads((path.parent / "comparison.json").read_text())
                 if any(k not in info or info[k] != meta.get(k) for k in fields):
                     parser.error(
                         "columns must share the same robot, reference, grid and load events"
                     )
+                if args.vary_load_times:
+                    on, off = info.get("attach_step"), info.get("detach_step")
+                    if not (type(on) is int and type(off) is int and
+                            0 < on < off < info["steps"]):
+                        parser.error(
+                            "each column needs interior pickup and release steps"
+                        )
+                    if off - on != meta["detach_step"] - meta["attach_step"]:
+                        parser.error(
+                            "columns must share the same carry duration")
+                    events.append(
+                        (on * info["timestep_s"], off * info["timestep_s"]))
                 if path.stem not in info["results"]:
                     parser.error(f"missing comparison result for {path}")
         if meta["attach_step"] is not None:
@@ -430,6 +464,7 @@ def main():
             runs.append((name, offset, args.trace or
                          args.directory / name / "holdout_dense.csv"))
     counts = []
+    schedules = {}
     changes = set() if args.reuse_stills else None
     for index, (name, offset, trace) in enumerate(runs):
         root, motors, box = rig(args, report, name, offset)
@@ -448,6 +483,9 @@ def main():
                 initial = poses[0]
             elif poses[0] != initial:
                 parser.error("columns must start at the same joint positions")
+        if events:
+            attach, detach = events[index]
+        schedules[root.name] = (attach, detach)
         counts.append(
             animate(motors, None if args.usd else box, data, args.fps, attach,
                     detach, changes))
@@ -478,8 +516,8 @@ def main():
                                        export_cameras=True)
         if "FINISHED" not in status or not target.is_file():
             raise RuntimeError("Blender could not export the animated scene")
-        if attach is not None or detach is not None:
-            animate_usd_loads(target, args.fps, attach, detach, len(runs))
+        if any(pair != (None, None) for pair in schedules.values()):
+            animate_usd_loads(target, args.fps, schedules)
         return
     args.output.mkdir(parents=True, exist_ok=not args.reuse_stills)
     if args.reuse_stills:
