@@ -14,6 +14,7 @@ from compare_tracking import compare, prepare, reference_points
 from reference_plan import ARMS
 from simulation import ArmDynamics, inverse_dynamics
 from sweep_tracking import sweep
+from optimize_tracking import optimize
 
 
 def check(directory, executable, name, output):
@@ -136,6 +137,37 @@ def check(directory, executable, name, output):
                 int(row["worst_delay_steps"]) != lag * worst or
                 float(row["worst_peak_mm"]) != peaks[best, worst]):
             raise ValueError(f"{name} incorrect timing selection")
+
+    folder = output / "independent"
+    report = optimize(directory, folder, executable, name, start, start + 16,
+                      16, duration, 3, 4, 3)
+    with (folder / "tested.csv").open() as stream:
+        measured = {
+            (int(row["attach_step"]), int(row["attach_delay_steps"]),
+             int(row["detach_delay_steps"])):
+                float(row["peak_point_error_mm"])
+            for row in csv.DictReader(stream)
+        }
+    if len(measured) != report["evaluated"]:
+        raise ValueError("repeated delay pair")
+    options = []
+    for on in [start, start + 16]:
+        run = experiment.with_events(on, on + duration)
+        peaks = {}
+        for a in [0, 3]:
+            for b in [0, 3, 4]:
+                peak = run.run("full", a,
+                               detach_delay=b)[1]["peak_point_error_mm"]
+                if measured.pop((on, a, b), peak) != peak:
+                    raise ValueError("independent tracking mismatch")
+                peaks[a, b] = peak
+        options.append((max(peaks.values()), on, max(peaks, key=peaks.get)))
+    peak, on, pair = min(options)
+    choice = report["choice"]
+    if measured or (choice["worst_peak_mm"], choice["attach_step"],
+                    choice["worst_attach_delay_steps"],
+                    choice["worst_detach_delay_steps"]) != (peak, on, *pair):
+        raise ValueError("independent optimizer disagrees with full grid")
 
 
 if __name__ == "__main__":

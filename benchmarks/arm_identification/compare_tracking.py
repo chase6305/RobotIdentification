@@ -80,21 +80,65 @@ class TrackingExperiment:
                         detach_step=off)
         return replace(self, cycle=cycle)
 
-    def terms(self, strategy, delay):
-        self.cycle.check_delay(delay)
+    def terms(self, strategy, delay, *, detach_delay=None):
+        on, off = self.cycle.attach_step, self.cycle.detach_step
+        if detach_delay is None:
+            detach_delay = delay
+        else:
+            if on is None or off is None:
+                raise ValueError("separate delays require both load events")
+            if delay < 0 or on + delay >= off + detach_delay:
+                raise ValueError("invalid controller switch order")
+        self.cycle.check_delay(detach_delay)
         if strategy == "feedback":
             return np.zeros_like(self.q)
         if not self.empty:
             return self.loaded[strategy]
-        on, off = self.cycle.attach_step, self.cycle.detach_step
         start = on + delay if on is not None else 0
-        stop = off + delay if off is not None else len(self.q)
+        stop = off + detach_delay if off is not None else len(self.q)
         terms = self.empty[strategy].copy()
         terms[start:stop] = self.loaded[strategy][start:stop]
         return terms
 
-    def run(self, strategy, delay):
-        return next(self._trials(strategy, [delay]))
+    def run(self, strategy, delay, *, detach_delay=None):
+        return next(self._trials(strategy, [delay], detach_delay=detach_delay))
+
+    def pickup_simulator(self, starts, duration):
+        """Integrate the common empty motion once, saving states before pickup."""
+        last = starts[-1]
+        empty = self.with_events(last, last + duration)
+        prefix = self._trace()
+        initial = self.q[0], self.v[0], 0
+        checkpoints = dict.fromkeys(starts)
+        checkpoints[last] = empty._integrate("full", prefix, self.empty["full"],
+                                             range(last), initial, checkpoints)
+
+        def simulate(start, pairs):
+            experiment = self.with_events(start, start + duration)
+            trace = self._trace()
+            trace[:start] = prefix[:start]
+            return experiment._independent(pairs, trace, checkpoints[start])
+
+        return simulate
+
+    def _independent(self, pairs, trace, before):
+        """Keep the most recent release state across successive delay pairs."""
+        on, off = self.cycle.attach_step, self.cycle.detach_step
+        previous = None
+        for attach, detach in pairs:
+            if not 0 <= attach < off - on:
+                raise ValueError(
+                    "attachment delay must be shorter than the carry interval")
+            ff = self.terms("full", attach, detach_delay=detach)
+            if attach != previous:
+                # All controller pickups occur before release, so this
+                # interval is independent of the later release signal.
+                release = self._integrate("full", trace, ff, range(on, off),
+                                          before)
+                previous = attach
+            _, _, saturated = self._integrate("full", trace, ff,
+                                              range(off, len(self.q)), release)
+            yield self._metrics(trace, saturated)
 
     def sweep(self, strategy, delays):
         if self.cycle.attach_step is None or self.cycle.detach_step is None:
@@ -107,11 +151,15 @@ class TrackingExperiment:
                            errors[self.cycle.attach_step:off].max()),
                        released_peak_mm=float(errors[off:].max()))
 
-    def _trials(self, strategy, delays):
-        """Reuse the pre-attachment states. Each trace is valid until next yield."""
+    def _trace(self):
         n = self.q.shape[1]
         trace = np.empty((len(self.q), 2 * n + 2))
         trace[:, 0] = np.arange(len(self.q)) * self.cycle.timestep
+        return trace
+
+    def _trials(self, strategy, delays, *, detach_delay=None):
+        """Reuse the pre-attachment states. Each trace is valid until next yield."""
+        trace = self._trace()
         start = self.cycle.attach_step or 0
         state = self.q[0], self.v[0], 0
         if start:
@@ -120,12 +168,12 @@ class TrackingExperiment:
             state = self._integrate(strategy, trace, prefix, range(start),
                                     state)
         for delay in delays:
-            terms = self.terms(strategy, delay)
+            terms = self.terms(strategy, delay, detach_delay=detach_delay)
             _, _, saturation = self._integrate(strategy, trace, terms,
                                                range(start, len(self.q)), state)
             yield trace, self._metrics(trace, saturation)
 
-    def _integrate(self, strategy, trace, ff, steps, state):
+    def _integrate(self, strategy, trace, ff, steps, state, checkpoints=None):
         # Each interval starts exactly at a plant change. Its first MjData
         # owns a new copy of q and v, leaving the prefix state untouched.
         cycle = self.cycle
@@ -139,6 +187,9 @@ class TrackingExperiment:
         origins = np.empty((len(steps), 3))
         rotations = np.empty((len(steps), 3, 3))
         for j, i in enumerate(steps):
+            if checkpoints is not None and i in checkpoints:
+                # Natural-order q/v may alias the live MuJoCo buffers.
+                checkpoints[i] = q.copy(), v.copy(), saturation
             if i in cycle.plants:
                 plant = cycle.plants[i]
                 data = mujoco.MjData(plant.model)
@@ -242,6 +293,7 @@ def compare(directory,
             detach=None,
             switch_delay=0.,
             *,
+            detach_delay=None,
             model=MODELS[0]):
     experiment = prepare(directory,
                          executable,
@@ -250,13 +302,23 @@ def compare(directory,
                          detach,
                          model=model)
     cycle = experiment.cycle
-    delay = cycle.delay_steps(switch_delay)
+    if detach_delay is None:
+        delay = cycle.delay_steps(switch_delay)
+        release = None
+    else:
+        if not 0 <= switch_delay < cycle.steps * cycle.timestep:
+            raise ValueError(
+                "expected an attachment delay within the trajectory")
+        delay = round(switch_delay / cycle.timestep)
+        release = cycle.delay_steps(detach_delay)
     results = {}
     header = dataset_header(ARMS[name].joints,
                             ("q", "tau")) + ["point_error_mm"]
     with output_directory(output, staging_prefix=".tracking-") as stage:
         for strategy in ("feedback", *experiment.loaded):
-            trace, results[strategy] = experiment.run(strategy, delay)
+            trace, results[strategy] = experiment.run(strategy,
+                                                      delay,
+                                                      detach_delay=release)
             write_dataset(stage / (strategy + ".csv"), trace, header)
         report = dict(robot=name,
                       model=model,
@@ -268,6 +330,8 @@ def compare(directory,
                       detach_step=cycle.detach_step,
                       switch_delay_steps=delay,
                       results=results)
+        if release is not None:
+            report["detach_delay_steps"] = release
         (stage / "comparison.json"
         ).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return results
@@ -289,6 +353,10 @@ def main():
                         type=float,
                         default=0.,
                         help="delay the controller model change in seconds")
+    parser.add_argument(
+        "--detach-delay",
+        type=float,
+        help="override --switch-delay for release only, in seconds")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -299,6 +367,7 @@ def main():
                           args.attach_at,
                           args.detach_at,
                           args.switch_delay,
+                          detach_delay=args.detach_delay,
                           model=args.model)
     except (OSError, ValueError, RuntimeError, KeyError,
             subprocess.TimeoutExpired) as exc:

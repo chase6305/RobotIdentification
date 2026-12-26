@@ -68,6 +68,23 @@ class TrackingTest(unittest.TestCase):
             command[3 + delay:7 + delay] = -1
             np.testing.assert_array_equal(trace[:, 2], command)
 
+    def test_separate_switches(self):
+        ex = self.experiment
+        pairs = [(1, 2), (1, 0), (0, 2), (1, 1), (3, 0)]
+        for (on, off), metrics in zip(pairs,
+                                      ex.pickup_simulator([3, 4], 4)(3, pairs),
+                                      strict=True):
+            trace, plain = ex.run("full", on, detach_delay=off)
+            command = np.ones(11)
+            command[3 + on:7 + off] = -1
+            np.testing.assert_array_equal(trace[:, 2], command)
+            self.assertEqual(metrics, plain)
+            if on == off:
+                np.testing.assert_array_equal(trace, ex.run("full", on)[0])
+        for pair in [(-1, 1), (4, 0), (1, 3), (0, -1)]:
+            with self.assertRaises(ValueError):
+                list(ex.pickup_simulator([3], 4)(3, [pair]))
+
     def test_single_switch(self):
         ex = self.experiment
         for on, off, start, stop in [(None, 7, 0, 8), (3, None, 4, 11)]:

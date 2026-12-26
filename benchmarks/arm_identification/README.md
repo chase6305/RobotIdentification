@@ -560,6 +560,64 @@ switch delay shared by both events. They assume the task can move the
 pickup and release together. They do not certify untested intermediate
 times, variable delays, grasp feasibility or hardware performance.
 
+### Optimize the pickup time with independent delays
+
+If the two load signals can arrive with different delays, optimize against
+the Cartesian product of the pickup and release delay grids. This example
+uses full feedforward and a one-second carry on the demo integration grid.
+For a short check, start with a small number of pickup times and delays.
+
+```bash
+py=build/arm-identification/venv/bin/python
+arm=benchmarks/arm_identification
+"$py" "$arm/optimize_tracking.py" build/arms-demo --robot pm01 \
+  --first-attach-step 256 --last-attach-step 4864 --attach-stride 256 \
+  --duration-steps 1024 --max-attach-delay-steps 10 \
+  --max-detach-delay-steps 10 --output build/pm01-independent
+```
+
+Use the same `arm_feedforward` executable and `--model` options as
+`compare_tracking.py`. All grid arguments are integer integration steps.
+The default pickup and delay strides are 1. The last pickup is included
+if reached by its stride. Each delay axis starts at zero, advances by
+`--delay-stride` and always includes its specified upper bound. The
+maximum pickup delay must be shorter than the carry interval so even an
+immediate release update comes after the pickup update. The last possible
+controller change must precede the final sample.
+
+- `report.json` includes the grid, evaluated pair count and `choice`.
+  The selected pickup minimizes the maximum point error across all delay
+  pairs without effort saturation. Ties favor earlier pickups, then the
+  lexicographically first worst delay pair. If every pickup saturates for
+  at least one pair, `choice` is null.
+- `tested.csv` contains every simulated combination, in evaluation order.
+  `candidates.csv` reports the largest error observed per pickup and
+  whether it was fully tested, saturated or pruned. A pruned peak is only
+  a lower bound. Do not use it as the candidate's true worst error.
+- The search first tests both maximum delays. It prioritizes small
+  observed maxima, trying mixed extremes before scanning the remaining
+  pairs. As soon as a candidate cannot beat a fully evaluated solution,
+  the search can skip its remaining pairs. This gives the same choice
+  as exhaustive search on the specified grid without assuming that error
+  increases with delay. Untested pairs are not checked for simulation
+  warnings or contact. A warning on any tested pair aborts the search.
+  The runner reuses empty motion before pickup and the loaded state before
+  release across compatible trials.
+
+Replay any tested pair with `compare_tracking.py`. Multiply the event and
+delay steps by `timestep_s` in the report. For example, these arguments
+select event steps 4608 and 5632 with delays 10 and 0 on the demo grid.
+
+```bash
+"$py" "$arm/compare_tracking.py" build/arms-demo --robot pm01 \
+  --attach-at 4.5 --detach-at 5.5 --switch-delay 0.009765625 \
+  --detach-delay 0 --output build/pm01-independent-replay
+```
+
+The optional `--detach-delay` overrides `--switch-delay` for release only
+and requires both physical events. The report records the override as
+`detach_delay_steps`. Without the override, both changes still share one delay.
+
 ### Render and export with Blender
 
 Use a full HumanoidAssets checkout including the visual GLBs for the same
