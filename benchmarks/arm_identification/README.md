@@ -628,6 +628,29 @@ observed bound among unsaturated candidates to belong to a fully tested
 pickup. This checks the selection given the recorded measurements. To
 validate the measurements themselves, rerun the simulation.
 
+To account for an early or late **physical pickup**, run the verifier
+with `--pickup-jitter-steps J`. Use a threshold search with unit pickup
+stride. The following example allows the entire one-second carry to shift
+by up to two integration steps either way. The signal delays still start
+at the actual pickup and release times.
+
+```bash
+"$py" "$arm/optimize_tracking.py" build/arms-demo --robot pm01 \
+  --first-attach-step 4540 --last-attach-step 4560 --duration-steps 1024 \
+  --max-attach-delay-steps 11 --max-detach-delay-steps 11 \
+  --peak-limit-mm 1 --output build/pm01-window
+python3 "$arm/verify_tracking.py" --pickup-jitter-steps 2 build/pm01-window
+```
+
+You can supply multiple search directories for different fitted models
+of the same robot. Use the same reference, grids, duration, time step
+and error limit. The verifier intersects their passing steps, then
+requires every actual pickup in the inclusive interval from nominal
+minus J to nominal plus J to pass. It returns nominal ranges and the
+earliest nominal pickup minimizing the worst peak across all models,
+pickup shifts and tested delay pairs. The choice is null if no full
+window passes. Set J to zero to compare fits without physical jitter.
+
 Replay any tested pair with `compare_tracking.py`. Multiply the event and
 delay steps by `timestep_s` in the report. For example, these arguments
 select event steps 4608 and 5632 with delays 10 and 0 on the demo grid.

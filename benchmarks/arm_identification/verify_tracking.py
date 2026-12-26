@@ -1,6 +1,7 @@
 """Verify an independent-delay search from its recorded trials, without physics dependencies."""
 
 import argparse
+from collections import deque
 import csv
 import json
 import math
@@ -15,7 +16,7 @@ def rows(path, fields):
         yield from reader
 
 
-def verify(directory):
+def _verify(directory):
     report = json.loads((directory / "report.json").read_text())
     first, last, stride, duration, pickup, release, inc, steps = (
         report[key]
@@ -104,6 +105,7 @@ def verify(directory):
                       worst_peak_mm=peak)
     if choice != report["choice"]:
         raise ValueError("incorrect minimax choice")
+    eligible = []
     if "peak_limit_mm" in report or "acceptable_ranges" in report:
         limit = report["peak_limit_mm"]
         if not math.isfinite(limit) or limit < 0:
@@ -122,21 +124,107 @@ def verify(directory):
             checked.extend(range(lo, hi + 1, stride))
         if checked != eligible:
             raise ValueError("incorrect acceptable pickup ranges")
-    return report
+    return report, {on: -worst[on][0] for on in eligible}
+
+
+def verify(directory):
+    return _verify(directory)[0]
+
+
+def jitter_windows(peaks, jitter):
+    """Find nominal pickups whose entire jitter interval passed every run."""
+    if jitter < 0:
+        raise ValueError("pickup jitter must be nonnegative")
+    # Maintain the maximum over a consecutive 2*jitter+1 step window.
+    queue = deque()
+    previous = None
+    best = None
+    ranges = []
+    for step, peak in sorted(peaks.items()):
+        if previous is None or step != previous + 1:
+            queue.clear()
+            first = step
+        previous = step
+        while queue and queue[0][0] < step - 2 * jitter:
+            queue.popleft()
+        while queue and queue[-1][1] < peak:
+            queue.pop()
+        queue.append((step, peak))
+        if step - first < 2 * jitter:
+            continue
+        center = step - jitter
+        if ranges and ranges[-1][1] == center - 1:
+            ranges[-1][1] = center
+        else:
+            ranges.append([center, center])
+        worst_step, worst = queue[0]
+        if best is None or worst < best["worst_peak_mm"]:
+            best = dict(attach_step=center,
+                        worst_peak_mm=worst,
+                        worst_actual_attach_step=worst_step)
+    return dict(pickup_jitter_steps=jitter,
+                acceptable_ranges=ranges,
+                choice=best)
+
+
+def shared(directories, jitter):
+    """Combine compatible threshold runs, allowing different fitted models."""
+    common = None
+    for directory in directories:
+        report, peaks = _verify(directory)
+        if "peak_limit_mm" not in report or report["attach_stride"] != 1:
+            raise ValueError("need peak limits and unit pickup stride")
+        settings = {
+            key: report[key]
+            for key in ("robot", "controller", "reference_sha256", "steps",
+                        "timestep_s", "first_attach_step", "last_attach_step",
+                        "duration_steps", "max_attach_delay_steps",
+                        "max_detach_delay_steps", "delay_stride",
+                        "peak_limit_mm")
+        }
+        if common is None:
+            common = peaks
+            base = settings
+        else:
+            if settings != base:
+                raise ValueError("incompatible references, grids or limits")
+            common = {
+                step: max(common[step], peaks[step])
+                for step in common.keys() & peaks.keys()
+            }
+    if common is None:
+        raise ValueError("no search directories")
+    result = jitter_windows(common, jitter)
+    result.update(base)
+    if result["choice"] is not None:
+        choice = result["choice"]
+        choice["detach_step"] = choice["attach_step"] + base["duration_steps"]
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="+")
+    parser.add_argument(
+        "--pickup-jitter-steps",
+        type=int,
+        help=
+        "combine threshold searches and allow this many steps of early or late pickup"
+    )
     args = parser.parse_args()
-    for directory in args.directory:
-        try:
+    try:
+        if args.pickup_jitter_steps is not None:
+            print(
+                json.dumps(shared(args.directory, args.pickup_jitter_steps),
+                           allow_nan=False))
+            return
+        for directory in args.directory:
             report = verify(directory)
-        except (ValueError, TypeError, KeyError, OverflowError, OSError,
-                csv.Error) as exc:
-            parser.error(f"{directory}: {exc}")
-        print(directory, report["evaluated"], "trials verified",
-              json.dumps(report["choice"]))
+            print(directory, report["evaluated"], "trials verified",
+                  json.dumps(report["choice"]))
+    except (ValueError, TypeError, KeyError, OverflowError, OSError,
+            csv.Error) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

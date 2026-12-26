@@ -2,10 +2,12 @@
 
 import json
 from pathlib import Path
+import random
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from verify_tracking import verify
+from verify_tracking import jitter_windows, shared, verify
 
 
 class VerificationTest(unittest.TestCase):
@@ -46,6 +48,55 @@ class VerificationTest(unittest.TestCase):
             "attach_delay_steps,detach_delay_steps\n" +
             "\n".join(self.summaries))
         self.assertEqual(verify(self.root), self.report)
+
+    def test_windows_against_direct_maxima(self):
+        rng = random.Random(241)
+        for jitter in (0, 1, 3, 12, 40):
+            for fraction in (0., .15, 1.):
+                peaks = {
+                    i: rng.randrange(6)
+                    for i in range(60)
+                    if rng.random() >= fraction
+                }
+                choices = []
+                for i in sorted(peaks):
+                    steps = range(i - jitter, i + jitter + 1)
+                    if all(step in peaks for step in steps):
+                        witness = max(steps, key=peaks.get)
+                        choices.append((peaks[witness], i, witness))
+                result = jitter_windows(peaks, jitter)
+                actual = [
+                    i for lo, hi in result["acceptable_ranges"]
+                    for i in range(lo, hi + 1)
+                ]
+                self.assertEqual(actual, [c[1] for c in choices])
+                choice = result["choice"]
+                if choices:
+                    self.assertEqual(
+                        (choice["worst_peak_mm"], choice["attach_step"],
+                         choice["worst_actual_attach_step"]), min(choices))
+                else:
+                    self.assertIsNone(choice)
+        self.assertRaises(ValueError, jitter_windows, {}, -1)
+
+    def test_shared(self):
+        self.report.update(peak_limit_mm=5.,
+                           attach_stride=1,
+                           controller="full",
+                           robot="pm01",
+                           reference_sha256="abc",
+                           timestep_s=.001)
+        a = (self.report, {1: 2., 2: 1., 3: 3.})
+        b = (dict(self.report, model="other"), {1: 4., 2: 5.})
+        with patch("verify_tracking._verify", side_effect=[a, b]):
+            result = shared(["a", "b"], 0)
+            self.assertEqual(result["acceptable_ranges"], [[1, 2]])
+            self.assertEqual(result["choice"]["attach_step"], 1)
+            self.assertEqual(result["choice"]["detach_step"], 5)
+            self.assertEqual(result["choice"]["worst_peak_mm"], 4.)
+        b[0]["reference_sha256"] = "xyz"
+        with patch("verify_tracking._verify", side_effect=[a, b]):
+            self.assertRaises(ValueError, shared, ["a", "b"], 0)
 
     def test_tied_partial_bound(self):
         self.check()
