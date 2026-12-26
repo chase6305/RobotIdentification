@@ -1,0 +1,275 @@
+"""Track a dense holdout in MuJoCo with reference torques from C++ Pinocchio."""
+
+import argparse
+from dataclasses import dataclass, replace
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+
+import mujoco
+import numpy as np
+
+from capture_io import dataset_header, output_directory, read_motion, write_dataset
+from check_dynamics import drive_parameters
+from load_cycle import LoadCycle, load_cycle
+from reference_plan import ARMS
+
+DEFAULT_EXECUTABLE = Path("build/arm-identification/benchmark/arm_feedforward")
+
+
+def feedforward(executable, urdf, joints, drive, states):
+    """Compute all terms outside the time stepping loop, in reference order."""
+    stream = io.StringIO()
+    np.savetxt(stream, drive, fmt="%.17g")
+    np.savetxt(stream, states, fmt="%.17g")
+    result = subprocess.run([executable.resolve(), urdf, *joints],
+                            input=stream.getvalue(),
+                            timeout=60,
+                            capture_output=True,
+                            text=True)
+    if result.returncode:
+        raise ValueError(
+            f"feedforward failed for {urdf}: {result.stderr.strip()}")
+    values = np.loadtxt(io.StringIO(result.stdout), ndmin=2)
+    if values.shape != states.shape or not np.isfinite(values).all():
+        raise ValueError("invalid feedforward result")
+    gravity, friction, full = np.split(values, 3, axis=1)
+    return dict(gravity=gravity, gravity_friction=gravity + friction, full=full)
+
+
+def reference_points(plant, positions, parent, center):
+    data = mujoco.MjData(plant.model)
+    body = data.body(parent)
+    points = np.empty((len(positions), 3))
+    for i, q in enumerate(positions):
+        data.qpos[plant.positions] = q
+        mujoco.mj_kinematics(plant.model, data)
+        points[i] = body.xpos + body.xmat.reshape(3, 3) @ center
+    return points
+
+
+@dataclass(frozen=True)
+class TrackingExperiment:
+    cycle: LoadCycle
+    q: np.ndarray
+    v: np.ndarray
+    points: np.ndarray
+    loaded: dict
+    empty: dict
+    reference_sha256: str
+
+    def with_events(self, on, off):
+        """Move the two plant switches without rebuilding either model."""
+        if (self.cycle.attach_step is None or self.cycle.detach_step is None or
+                not 0 < on < off < self.cycle.steps):
+            raise ValueError(
+                "expected two interior steps and an unloaded model")
+        loaded = self.cycle.plants[self.cycle.attach_step]
+        empty = self.cycle.plants[0]
+        cycle = replace(self.cycle,
+                        plants={
+                            0: empty,
+                            on: loaded,
+                            off: empty
+                        },
+                        attach_step=on,
+                        detach_step=off)
+        return replace(self, cycle=cycle)
+
+    def terms(self, strategy, delay):
+        self.cycle.check_delay(delay)
+        if strategy == "feedback":
+            return np.zeros_like(self.q)
+        if not self.empty:
+            return self.loaded[strategy]
+        on, off = self.cycle.attach_step, self.cycle.detach_step
+        start = on + delay if on is not None else 0
+        stop = off + delay if off is not None else len(self.q)
+        terms = self.empty[strategy].copy()
+        terms[start:stop] = self.loaded[strategy][start:stop]
+        return terms
+
+    def run(self, strategy, delay):
+        return next(self._trials(strategy, [delay]))
+
+    def sweep(self, strategy, delays):
+        if self.cycle.attach_step is None or self.cycle.detach_step is None:
+            raise ValueError("sweep requires attachment and detachment")
+        for trace, metrics in self._trials(strategy, delays):
+            errors = trace[:, -1]
+            off = self.cycle.detach_step
+            yield dict(**metrics,
+                       loaded_peak_mm=float(
+                           errors[self.cycle.attach_step:off].max()),
+                       released_peak_mm=float(errors[off:].max()))
+
+    def _trials(self, strategy, delays):
+        """Reuse the pre-attachment states. Each trace is valid until next yield."""
+        n = self.q.shape[1]
+        trace = np.empty((len(self.q), 2 * n + 2))
+        trace[:, 0] = np.arange(len(self.q)) * self.cycle.timestep
+        start = self.cycle.attach_step or 0
+        state = self.q[0], self.v[0], 0
+        if start:
+            prefix = self.empty[
+                strategy] if strategy != "feedback" else np.zeros_like(self.q)
+            state = self._integrate(strategy, trace, prefix, range(start),
+                                    state)
+        for delay in delays:
+            terms = self.terms(strategy, delay)
+            _, _, saturation = self._integrate(strategy, trace, terms,
+                                               range(start, len(self.q)), state)
+            yield trace, self._metrics(trace, saturation)
+
+    def _integrate(self, strategy, trace, ff, steps, state):
+        # Each interval starts exactly at a plant change. Its first MjData
+        # owns a new copy of q and v, leaving the prefix state untouched.
+        cycle = self.cycle
+        q, v, saturation = state
+        n = len(q)
+        positions = trace[:, 1:n + 1]
+        torques = trace[:, n + 1:-1]
+        lower = -cycle.effort
+        for i in steps:
+            if i in cycle.plants:
+                plant = cycle.plants[i]
+                data = mujoco.MjData(plant.model)
+                data.qpos[plant.positions] = q
+                data.qvel[plant.dofs] = v
+                body = data.body(cycle.parent)
+                origin, rotation = body.xpos, body.xmat.reshape(3, 3)
+                warnings = data.warning.number
+            positions[i] = q
+            command = ff[i] + 30. * (self.q[i] - q) + 1.8 * (self.v[i] - v)
+            if not (np.abs(command) <= cycle.effort).all():
+                if not np.isfinite(command).all():
+                    raise ValueError("invalid tracking torque")
+                np.clip(command, lower, cycle.effort, out=command)
+                saturation += int(i < cycle.steps)
+            torques[i] = command
+            data.qfrc_applied[plant.dofs] = command
+            if i < cycle.steps:
+                mujoco.mj_step(plant.model, data)
+            else:
+                mujoco.mj_forward(plant.model, data)
+            if data.nefc or warnings.any():
+                raise ValueError(
+                    f"{strategy}: constraint or warning at step {i}")
+            # mj_step leaves the body frames at the pre-integration pose.
+            delta = origin + rotation @ cycle.center - self.points[i]
+            trace[i, -1] = 1000. * np.sqrt(delta @ delta)
+            q, v = data.qpos[plant.positions], data.qvel[plant.dofs]
+        return q, v, saturation
+
+    def _metrics(self, trace, saturation):
+        if not np.isfinite(trace).all():
+            raise ValueError("non-finite tracking trace")
+        n = self.q.shape[1]
+        errors = trace[:, 1:n + 1] - self.q
+        torques = trace[:-1, n + 1:-1]
+        distance = trace[:, -1]
+        return dict(joint_rmse_rad=float(np.sqrt(np.mean(errors**2))),
+                    peak_joint_error_rad=float(np.max(abs(errors))),
+                    peak_effort_nm=float(np.max(abs(torques))),
+                    saturated_steps=saturation,
+                    point_rmse_mm=float(np.sqrt(np.mean(distance**2))),
+                    peak_point_error_mm=float(np.max(distance)),
+                    peak_point_step=int(np.argmax(distance)))
+
+
+def prepare(directory, executable, name, attach, detach, *, event_steps=False):
+    joints = ARMS[name].joints
+    root = directory / name
+    robot = json.loads((directory / "report.json").read_text())["robots"][name]
+    # Allow one extra row to detect an oversized trace without truncating it.
+    motion = read_motion(root / "holdout_dense.csv", joints, max_rows=100002)
+    times = motion[:, 0]
+    cycle = load_cycle(root,
+                       joints,
+                       robot,
+                       times[-1],
+                       attach,
+                       detach,
+                       event_steps=event_steps)
+    if (len(times) != cycle.steps + 1 or not np.allclose(
+            times, np.arange(len(times)) * cycle.timestep, atol=1e-12, rtol=0)):
+        raise ValueError("expected dense samples on the plant integration grid")
+    states = motion[:, 1:1 + 3 * len(joints)]
+    q, v, _ = np.split(states, 3, axis=1)
+    drive = drive_parameters(robot)
+    loaded = feedforward(executable, root / "identified_arm.urdf", joints,
+                         drive, states)
+    empty = {}
+    if len(cycle.plants) > 1:
+        empty = feedforward(executable, root / "nominal.urdf", joints, drive,
+                            states)
+    points = reference_points(cycle.plants[0], q, cycle.parent, cycle.center)
+    digest = hashlib.sha256(states.astype("<f8",
+                                          copy=False).tobytes()).hexdigest()
+    return TrackingExperiment(cycle, q, v, points, loaded, empty, digest)
+
+
+def compare(directory,
+            output,
+            executable,
+            name,
+            attach=None,
+            detach=None,
+            switch_delay=0.):
+    experiment = prepare(directory, executable, name, attach, detach)
+    cycle = experiment.cycle
+    delay = cycle.delay_steps(switch_delay)
+    results = {}
+    header = dataset_header(ARMS[name].joints,
+                            ("q", "tau")) + ["point_error_mm"]
+    with output_directory(output, staging_prefix=".tracking-") as stage:
+        for strategy in ("feedback", *experiment.loaded):
+            trace, results[strategy] = experiment.run(strategy, delay)
+            write_dataset(stage / (strategy + ".csv"), trace, header)
+        report = dict(robot=name,
+                      reference="holdout_dense.csv",
+                      reference_sha256=experiment.reference_sha256,
+                      steps=cycle.steps,
+                      timestep_s=cycle.timestep,
+                      attach_step=cycle.attach_step,
+                      detach_step=cycle.detach_step,
+                      switch_delay_steps=delay,
+                      results=results)
+        (stage / "comparison.json"
+        ).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--robot", choices=tuple(ARMS), required=True)
+    parser.add_argument("--executable", type=Path, default=DEFAULT_EXECUTABLE)
+    parser.add_argument("--attach-at",
+                        type=float,
+                        help="attachment time in seconds")
+    parser.add_argument("--detach-at",
+                        type=float,
+                        help="detachment time in seconds")
+    parser.add_argument("--switch-delay",
+                        type=float,
+                        default=0.,
+                        help="delay the controller model change in seconds")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        results = compare(args.directory, args.output, args.executable,
+                          args.robot, args.attach_at, args.detach_at,
+                          args.switch_delay)
+    except (OSError, ValueError, RuntimeError, KeyError,
+            subprocess.TimeoutExpired) as exc:
+        parser.error(str(exc))
+    for key, metrics in results.items():
+        print(f"{key}  joint RMSE {metrics['joint_rmse_rad']:.5g} rad  "
+              f"peak point error {metrics['peak_point_error_mm']:.5g} mm")
+
+
+if __name__ == "__main__":
+    main()

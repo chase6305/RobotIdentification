@@ -333,7 +333,8 @@ def main():
     choice.add_argument(
         "--comparison",
         type=Path,
-        help="render three columns from compare_gravity.py for one robot")
+        help=
+        "render three columns from compare_gravity.py or compare_tracking.py")
     choice.add_argument(
         "--columns",
         type=Path,
@@ -367,7 +368,7 @@ def main():
     names = ("pm01", "openarm") if args.robot == "both" else (args.robot,)
     columns = args.columns
     if (args.trace or args.comparison or columns) and len(names) != 1:
-        parser.error("select one robot for a gravity comparison")
+        parser.error("select one robot for a comparison")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
@@ -391,13 +392,15 @@ def main():
         if meta["robot"] != args.robot:
             parser.error("comparison robot does not match selection")
         if columns:
-            fields = ("robot", "pose", "steps", "timestep_s", "attach_step",
+            reference = "reference_sha256" if "full" in meta[
+                "results"] else "pose"
+            fields = ("robot", reference, "steps", "timestep_s", "attach_step",
                       "detach_step")
             for path in columns:
                 info = json.loads((path.parent / "comparison.json").read_text())
                 if any(k not in info or info[k] != meta.get(k) for k in fields):
                     parser.error(
-                        "columns must share the same robot, pose, grid and load events"
+                        "columns must share the same robot, reference, grid and load events"
                     )
                 if path.stem not in info["results"]:
                     parser.error(f"missing comparison result for {path}")
@@ -406,12 +409,13 @@ def main():
         if meta.get("detach_step") is not None:
             detach = meta["timestep_s"] * meta["detach_step"]
     if args.comparison:
-        fitted = "identified_payload" if "identified_payload" in meta[
-            "results"] else "identified_arm"
-        columns = [
-            args.comparison / (mode + ".csv")
-            for mode in ("feedback", "nominal", fitted)
-        ]
+        if "full" in meta["results"]:
+            modes = ("feedback", "gravity", "full")
+        else:
+            fitted = "identified_payload" if "identified_payload" in meta[
+                "results"] else "identified_arm"
+            modes = ("feedback", "nominal", fitted)
+        columns = [args.comparison / (mode + ".csv") for mode in modes]
     if columns:
         for index, path in enumerate(columns):
             y = .82 * (index - 1)

@@ -269,6 +269,11 @@ jobs:
           test "$(wc -l < build/arm-window-comparison.csv)" -eq 37
       - name: Verify gravity compensation and payload changes
         run: build/arm-identification/venv/bin/python benchmarks/arm_identification/check_gravity.py build/arms-drive-raw
+      - name: Check Pinocchio feedforward and moving load switches
+        run: |
+          cmake --build build/arm-identification/benchmark --target arm_feedforward --parallel 1
+          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_tracking.py \
+            build/arms-drive-raw build/arm-identification/benchmark/arm_feedforward
       - name: Cross-check the exported arm models with independent URDF readers
         run: |
           python -m venv build/arm-engines

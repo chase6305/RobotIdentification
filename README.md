@@ -64,7 +64,7 @@ python3 -m pip install -r requirements-dev.txt
 
 ## MuJoCo 手臂辨识实验
 
-[重力补偿和可视化](benchmarks/arm_identification/README.md#offline-gravity-compensation)支持静态力矩导出、固定或切换负载下的悬停对比、Blender Cycles 高清渲染和 Isaac Sim 运动学回放。[C++ 前馈接口](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics)提供重力、摩擦和完整逆动力学计算。ROS 2 节点只发布估计值。
+[重力补偿和可视化](benchmarks/arm_identification/README.md#offline-gravity-compensation)支持静态力矩导出、固定或切换负载下的悬停对比、Blender Cycles 高清渲染和 Isaac Sim 运动学回放。[运动跟踪实验](benchmarks/arm_identification/README.md#track-a-moving-reference-with-c-feedforward)可比较纯反馈、重力、重力加黏性摩擦和完整前馈，并扫描装卸时刻与模型切换延迟。[C++ 前馈接口](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics)提供重力、摩擦和完整逆动力学计算。ROS 2 节点只发布估计值。
 
 一条命令跑完固定基座 PM01 左臂（5 轴）和 OpenArm 左臂（7 轴）的点位设计、MuJoCo 采集、动力学参数辨识和独立轨迹回放。启动脚本会创建独立环境并安装 Pinocchio 4.1.0 和 MuJoCo 3.13.0。
 

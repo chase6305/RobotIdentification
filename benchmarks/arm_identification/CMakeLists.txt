@@ -11,3 +11,8 @@ target_link_libraries(arm_identification PRIVATE robot_identification::pinocchio
 
 add_executable(delay_acceptance_test EXCLUDE_FROM_ALL delay_acceptance_test.cpp)
 target_link_libraries(delay_acceptance_test PRIVATE robot_identification::robot_identification)
+
+if(robot_identification_pinocchio_VERSION VERSION_GREATER_EQUAL "0.3.0")
+  add_executable(arm_feedforward EXCLUDE_FROM_ALL arm_feedforward.cpp)
+  target_link_libraries(arm_feedforward PRIVATE robot_identification::pinocchio)
+endif()

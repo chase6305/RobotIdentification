@@ -464,6 +464,74 @@ The sweep loads the models once, resets each simulation and writes results
 incrementally in a temporary directory. A failed simulation aborts the
 sweep and reports the pose, controller and delay.
 
+### Track a moving reference with C++ feedforward
+
+Start with the original `--demo` rollout. Build the optional adapter against
+the repository's Pinocchio package (0.3.0 or newer). The adapter reads the
+URDF and checks the scalar joint names and their order before evaluating
+the reference terms. It runs as an offline batch process.
+
+```bash
+py=build/arm-identification/venv/bin/python
+arm=benchmarks/arm_identification
+cmake --build build/arm-identification/benchmark --target arm_feedforward --parallel 1
+"$py" "$arm/compare_tracking.py" build/arms-demo --robot openarm \
+  --attach-at 1.5 --detach-at 4.5 --output build/openarm-track
+"$py" "$arm/compare_tracking.py" build/arms-demo --robot openarm \
+  --attach-at 1.5 --detach-at 4.5 --switch-delay .05 --output build/openarm-lag
+```
+
+Use `--executable PATH` for a custom adapter build. Select `pm01` or
+`openarm` and a fresh output directory. The dense holdout supplies the
+reference position, velocity and acceleration on the plant time grid.
+The experiment ignores recorded torques. It starts at the first reference
+position and velocity, and runs the same PD feedback with gains 30 and 1.8
+on each joint, clipping the total effort to the capture's per-joint limits.
+
+| Output | Terms added to feedback at the reference state |
+| --- | --- |
+| `feedback.csv` | None |
+| `gravity.csv` | Gravity |
+| `gravity_friction.csv` | Gravity and fitted viscous friction |
+| `full.csv` | Rigid-body inverse dynamics, fitted drive inertia and viscous friction |
+
+The plant switches between the empty arm with its simulated drive and
+`truth.mjb`. The controller switches between `nominal.urdf` and
+`identified_arm.urdf`, keeping the same fitted drive coefficients throughout.
+Omitting both events keeps the arm loaded. A lone attachment starts empty
+and a lone detachment starts loaded. Positions and velocities are continuous
+across switches. The simulation omits impacts, grasp forces and load detection.
+Only the controller's model change is delayed. Times in seconds round to
+integration steps, with the exact indices recorded in `comparison.json`.
+
+The trace records pre-step position, limited command and the Euclidean
+distance in mm between the simulated and reference positions of the same
+point fixed to the tool at the payload center, including while unloaded.
+The report gives joint and point errors, peak applied effort and the number
+of saturated integration steps. The last command is diagnostic only.
+Joint RMSE averages squared errors across samples and joints before taking
+the square root. Point RMSE uses one 3D distance per sample. These are
+tracking errors on a known simulated trajectory. They do not measure
+hardware accuracy or control-loop latency.
+
+To vary when the load is picked up, run a small sweep with full feedforward.
+
+```bash
+"$py" "$arm/sweep_tracking.py" build/arms-demo --robot openarm \
+  --first-attach-step 1024 --last-attach-step 1536 --attach-stride 256 \
+  --duration-steps 1024 --max-delay-steps 51 --delay-stride 17 \
+  --output build/openarm-track-grid
+```
+
+Both ranges include their upper bound when reached by the stride. The
+duration is the number of steps carrying the load. The last delayed switch
+must precede the final sample. Each row of `trials.csv` covers a full
+trajectory. It also reports the peak point error from attachment up to
+but excluding release, and from release through the last sample. The
+runner reuses the trajectory before each attachment across all delays.
+It writes the time grid and trial count to `report.json`. Multiply any
+event index by `timestep_s` to reproduce that row with `compare_tracking.py`.
+
 ### Render and export with Blender
 
 Use a full HumanoidAssets checkout including the visual GLBs for the same
@@ -495,7 +563,9 @@ This option assumes a static studio, deterministic sampling and assets
 without independent animation. Reused files retain the source PNG metadata.
 Use the default mode for resuming existing folders or exporting USD.
 
-For a three-column comparison, the order is feedback only, nominal gravity,
+Use `--comparison build/openarm-track` for a moving comparison of feedback
+only, gravity and full feedforward, from left to right.
+For a static comparison, the order is feedback only, nominal gravity,
 then the fitted payload model (whole-arm fit if no payload fit exists).
 Use `--trace build/openarm-hold/feedback.csv` in place of `--comparison` to
 render just one trajectory.
@@ -509,8 +579,8 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
 Use `--columns LEFT CENTER RIGHT` instead of `--comparison` to select
 three synchronized CSVs from separate comparison runs. Each file must
 belong to a result in its directory's `comparison.json`. The renderer
-checks the robot, holdout pose, starting positions, time grid and payload
-event steps. Use the same source capture for all columns. The controller
+checks the robot, holdout pose or moving reference digest, starting positions,
+time grid and payload event steps. Use the same source capture for all columns. The controller
 and compensation delay may differ. The displayed load follows the plant
 events, including during the delay.
 

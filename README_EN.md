@@ -61,7 +61,7 @@ Reproduce synthetic solver and Pinocchio assembly measurements with the [standal
 
 ## MuJoCo arm identification experiment
 
-[Compensation and visualization](benchmarks/arm_identification/README.md#offline-gravity-compensation) cover static effort export, pose holding with fixed or changing loads, Blender Cycles rendering and Isaac Sim kinematic replay. The [C++ feedforward API](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics) computes gravity, friction and full inverse dynamics. The ROS 2 observer publishes estimates only.
+[Compensation and visualization](benchmarks/arm_identification/README.md#offline-gravity-compensation) cover static effort export, pose holding with fixed or changing loads, Blender Cycles rendering and Isaac Sim kinematic replay. The [tracking experiment](benchmarks/arm_identification/README.md#track-a-moving-reference-with-c-feedforward) compares four controllers and sweeps attachment times and model switch delays. The [C++ feedforward API](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics) computes gravity, friction and full inverse dynamics. The ROS 2 observer publishes estimates only.
 
 Run point design, MuJoCo data collection, dynamics identification, and independent trajectory replay for the fixed-base PM01 left arm (5 axes) and OpenArm left arm (7 axes). The launcher sets up Pinocchio 4.1.0 and MuJoCo 3.13.0 in an isolated environment.
 
