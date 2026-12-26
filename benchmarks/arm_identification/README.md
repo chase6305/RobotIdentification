@@ -547,6 +547,19 @@ runner reuses the trajectory before each attachment across all delays.
 It writes the time grid and trial count to `report.json`. Multiply any
 event index by `timestep_s` to reproduce that row with `compare_tracking.py`.
 
+For a flexible pick time, `timing.csv` selects an attachment step for
+each tested delay bound. For each start, take the largest peak point
+error across **all sampled delays up to that bound**. Exclude the start
+if any of those trials saturated. Pick the smallest remaining worst error.
+Ties favor earlier starts and earlier worst delays. Blank fields mean
+that no start qualified. To replay the worst trial at the chosen start,
+use `worst_delay_steps`, which may be smaller than `max_delay_steps`.
+
+These choices describe the sampled trajectory and a constant model
+switch delay shared by both events. They assume the task can move the
+pickup and release together. They do not certify untested intermediate
+times, variable delays, grasp feasibility or hardware performance.
+
 ### Render and export with Blender
 
 Use a full HumanoidAssets checkout including the visual GLBs for the same

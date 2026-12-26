@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 import unittest
+import io
+import csv
 
 import mujoco
 import numpy as np
@@ -9,6 +11,7 @@ import numpy as np
 from compare_tracking import TrackingExperiment, reference_points
 from load_cycle import LoadCycle
 from simulation import ArmDynamics
+from sweep_tracking import timing_summary
 
 
 class TrackingTest(unittest.TestCase):
@@ -86,6 +89,36 @@ class TrackingTest(unittest.TestCase):
         for delay in (-1, 3):
             with self.assertRaises(ValueError):
                 ex.terms("full", delay)
+
+
+class TimingTest(unittest.TestCase):
+
+    def test_worst_over_prefix_and_saturation(self):
+        stream = io.StringIO()
+        writer = csv.writer(stream)
+        writer.writerow([
+            "attach_step", "detach_step", "delay_steps", "peak_point_error_mm",
+            "saturated_steps"
+        ])
+        # At bound 2 both starts tie, although the second has a smaller
+        # error at delay 2. Earlier peaks still count.
+        for on, peaks, saturated in [(5, [2, 3, 1, 2], [4]),
+                                     (7, [3, 1, 1, 2], [6])]:
+            for delay, peak in zip(range(0, 8, 2), peaks):
+                writer.writerow(
+                    [on, on + 3, delay, peak,
+                     int(delay in saturated)])
+        stream.seek(0)
+        output = io.StringIO()
+        timing_summary(stream, output, [5, 7], range(0, 8, 2), 3)
+        output.seek(0)
+        self.assertEqual(
+            list(csv.reader(output))[1:],
+            [["0", "5", "8", "0", "2.0"], ["2", "5", "8", "2", "3.0"],
+             ["4", "7", "10", "0", "3.0"], ["6", "", "", "", ""]])
+        with self.assertRaises(ValueError):
+            timing_summary(io.StringIO(stream.getvalue()), io.StringIO(),
+                           [5, 7], range(4), 3)
 
 
 if __name__ == "__main__":

@@ -124,6 +124,19 @@ def check(directory, executable, name, output):
             if float(row[key]) != value:
                 raise ValueError(f"{name} sweep mismatch for {key}")
 
+    with (grid / "timing.csv").open() as stream:
+        timing = list(csv.DictReader(stream))
+    peaks = np.array([float(row["peak_point_error_mm"]) for row in rows
+                     ]).reshape(2, 2)
+    for j, (bound, row) in enumerate(zip([0, lag], timing, strict=True)):
+        best = int(np.argmin(peaks[:, :j + 1].max(axis=1)))
+        worst = int(np.argmax(peaks[best, :j + 1]))
+        if (int(row["max_delay_steps"]) != bound or
+                int(row["attach_step"]) != start + 16 * best or
+                int(row["worst_delay_steps"]) != lag * worst or
+                float(row["worst_peak_mm"]) != peaks[best, worst]):
+            raise ValueError(f"{name} incorrect timing selection")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -3,12 +3,52 @@
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 import subprocess
 
 from capture_io import output_directory
 from compare_tracking import DEFAULT_EXECUTABLE, MODELS, prepare
 from reference_plan import ARMS
+
+
+def timing_summary(trials, output, starts, delays, duration):
+    """Find the earliest unsaturated minimax attachment for each delay bound."""
+    rows = csv.DictReader(trials)
+    best = {}
+    for start in starts:
+        peak, worst_delay = -1., None
+        eligible = True
+        for delay in delays:
+            row = next(rows, None)
+            if (row is None or int(row["attach_step"]) != start or
+                    int(row["detach_step"]) != start + duration or
+                    int(row["delay_steps"]) != delay):
+                raise ValueError("incomplete or out-of-order tracking grid")
+            error = float(row["peak_point_error_mm"])
+            if not math.isfinite(error) or error < 0:
+                raise ValueError("invalid tracking peak")
+            # Saturation at any smaller tested delay disqualifies this
+            # start for all larger bounds, even if the later trial is clean.
+            if int(row["saturated_steps"]):
+                eligible = False
+            if error > peak:
+                peak, worst_delay = error, delay
+            if eligible and (delay not in best or peak < best[delay][0]):
+                best[delay] = peak, start, worst_delay
+    if next(rows, None) is not None:
+        raise ValueError("unexpected extra tracking trials")
+    writer = csv.writer(output)
+    writer.writerow([
+        "max_delay_steps", "attach_step", "detach_step", "worst_delay_steps",
+        "worst_peak_mm"
+    ])
+    for delay in delays:
+        if delay in best:
+            peak, start, worst_delay = best[delay]
+            writer.writerow([delay, start, start + duration, worst_delay, peak])
+        else:
+            writer.writerow([delay, None, None, None, None])
 
 
 def sweep(directory,
@@ -65,6 +105,10 @@ def sweep(directory,
                         ])
                     rows.writerow(
                         [start, start + duration, delay, *metrics.values()])
+        with (stage / "trials.csv").open(
+                newline="") as trials, (stage / "timing.csv").open(
+                    "w", newline="") as timing:
+            timing_summary(trials, timing, starts, delays, duration)
         (stage / "report.json"
         ).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return report
