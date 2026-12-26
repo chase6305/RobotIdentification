@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from capture_io import read_motion
+from capture_io import known_drive_parameters, read_motion
 from run_experiment import (differentiation_metrics, preprocess_training_files,
                             run_cpp)
 
@@ -26,12 +26,8 @@ def compare_arm(executable, case, report, name, source, estimator_sizes):
         split: read_motion(directory / f"train_{split}.csv", joints)
         for split in splits
     }
-    actuators = source.get("actuators", {})
-    drive_options = [
-        actuators[joint][field]
-        for joint in joints
-        for field in ("armature_kg_m2", "viscous_nm_s_per_rad")
-    ] if actuators else []
+    drive = known_drive_parameters(source)
+    drive_options = drive.ravel().tolist() if drive is not None else []
     huber = "auto" if report.get("huber_auto",
                                  False) else report["huber_delta_nm"]
     with tempfile.TemporaryDirectory() as temporary:

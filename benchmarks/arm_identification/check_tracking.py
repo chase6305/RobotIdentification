@@ -25,17 +25,31 @@ def check(directory, executable, name, output):
     drive = drive_parameters(robot)
     experiment = prepare(directory, executable, name, 1.5, 4.5)
     cycle = experiment.cycle
-    # Read the same URDF independently. The nominal model still has the
-    # fitted drive terms while the arm is empty.
-    for key, terms in (("nominal", experiment.empty), ("identified_arm",
-                                                       experiment.loaded)):
+    # Read each URDF independently. Only the payload-only fit gets the
+    # known drive prior. Check it against the simulated plant coefficients.
+    payload = prepare(directory,
+                      executable,
+                      name,
+                      1.5,
+                      4.5,
+                      model="identified_payload")
+    plant = cycle.plants[0]
+    prior = np.vstack([
+        plant.model.dof_armature[plant.dofs],
+        plant.model.dof_damping[plant.dofs]
+    ])
+    cases = (("nominal", experiment.empty, drive), ("identified_arm",
+                                                    experiment.loaded, drive),
+             ("nominal", payload.empty, prior), ("identified_payload",
+                                                 payload.loaded, prior))
+    samples = motion[::31]
+    stationary = samples.copy()
+    stationary[:, n + 1:] = 0.
+    for key, terms, coefficients in cases:
         arm = ArmDynamics.from_urdf(root / (key + ".urdf"),
                                     joints,
-                                    drive.T,
+                                    coefficients.T,
                                     principal_inertias=True)
-        samples = motion[::31]
-        stationary = samples.copy()
-        stationary[:, n + 1:] = 0.
         expected = inverse_dynamics(arm, {
             "full": samples,
             "gravity": stationary
@@ -46,7 +60,7 @@ def check(directory, executable, name, output):
                                        rtol=0.,
                                        atol=1e-8)
         np.testing.assert_allclose(terms["gravity_friction"] - terms["gravity"],
-                                   experiment.v * drive[1],
+                                   experiment.v * coefficients[1],
                                    rtol=0.,
                                    atol=1e-12)
     lag = cycle.delay_steps(.05)

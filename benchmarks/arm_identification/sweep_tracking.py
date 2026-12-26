@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 from capture_io import output_directory
-from compare_tracking import DEFAULT_EXECUTABLE, prepare
+from compare_tracking import DEFAULT_EXECUTABLE, MODELS, prepare
 from reference_plan import ARMS
 
 
@@ -20,7 +20,9 @@ def sweep(directory,
           stride,
           duration,
           max_delay,
-          delay_stride=1):
+          delay_stride=1,
+          *,
+          model=MODELS[0]):
     if not 0 < first <= last or min(stride, duration,
                                     delay_stride) < 1 or max_delay < 0:
         raise ValueError("invalid attachment or delay grid")
@@ -29,12 +31,14 @@ def sweep(directory,
                          name,
                          first,
                          first + duration,
-                         event_steps=True)
+                         event_steps=True,
+                         model=model)
     cycle = experiment.cycle
     experiment.with_events(last, last + duration).cycle.check_delay(max_delay)
     starts = range(first, last + 1, stride)
     delays = range(0, max_delay + 1, delay_stride)
     report = dict(robot=name,
+                  model=model,
                   controller="full",
                   steps=cycle.steps,
                   timestep_s=cycle.timestep,
@@ -70,6 +74,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--robot", choices=tuple(ARMS), required=True)
+    parser.add_argument("--model", choices=MODELS, default=MODELS[0])
     parser.add_argument("--executable", type=Path, default=DEFAULT_EXECUTABLE)
     parser.add_argument("--first-attach-step", type=int, required=True)
     parser.add_argument("--last-attach-step", type=int, required=True)
@@ -80,10 +85,17 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        report = sweep(args.directory, args.output, args.executable, args.robot,
-                       args.first_attach_step, args.last_attach_step,
-                       args.attach_stride, args.duration_steps,
-                       args.max_delay_steps, args.delay_stride)
+        report = sweep(args.directory,
+                       args.output,
+                       args.executable,
+                       args.robot,
+                       args.first_attach_step,
+                       args.last_attach_step,
+                       args.attach_stride,
+                       args.duration_steps,
+                       args.max_delay_steps,
+                       args.delay_stride,
+                       model=args.model)
     except (OSError, ValueError, RuntimeError, KeyError,
             subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

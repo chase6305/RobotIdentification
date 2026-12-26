@@ -34,6 +34,17 @@ def output_directory(path, *, staging_prefix=None):
         raise
 
 
+def known_drive_parameters(robot):
+    """Known armature and viscous priors in capture order, if simulated."""
+    drive = robot.get("actuators")
+    if not drive:
+        return None
+    return np.asarray(
+        [[drive[joint]["armature_kg_m2"], drive[joint]["viscous_nm_s_per_rad"]]
+         for joint in robot["joint_names"]],
+        dtype=float)
+
+
 def dataset_header(joints, fields=("q", "dq", "ddq", "tau")):
     return ["time_s"
            ] + [f"{name}/{joint}" for name in fields for joint in joints]

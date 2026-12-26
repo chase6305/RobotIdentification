@@ -492,12 +492,27 @@ on each joint, clipping the total effort to the capture's per-joint limits.
 | --- | --- |
 | `feedback.csv` | None |
 | `gravity.csv` | Gravity |
-| `gravity_friction.csv` | Gravity and fitted viscous friction |
-| `full.csv` | Rigid-body inverse dynamics, fitted drive inertia and viscous friction |
+| `gravity_friction.csv` | Gravity and viscous friction |
+| `full.csv` | Rigid-body inverse dynamics, drive inertia and viscous friction |
 
 The plant switches between the empty arm with its simulated drive and
-`truth.mjb`. The controller switches between `nominal.urdf` and
+`truth.mjb`. The default controller switches between `nominal.urdf` and
 `identified_arm.urdf`, keeping the same fitted drive coefficients throughout.
+
+Both tracking commands accept `--model identified_payload` for captures
+with an exported payload fit. This variant uses the known arm and drive
+priors supplied to the payload solver, plus `identified_payload.urdf`
+while loaded. It can run without a whole-arm fit. The two fits assume
+different prior knowledge. The output JSON records the selected model.
+For example, compare the following run to `build/openarm-track`.
+
+```bash
+"$py" "$arm/compare_tracking.py" build/arms-demo --robot openarm \
+  --model identified_payload --attach-at 1.5 --detach-at 4.5 \
+  --output build/openarm-track-payload
+```
+
+
 Omitting both events keeps the arm loaded. A lone attachment starts empty
 and a lone detachment starts loaded. Positions and velocities are continuous
 across switches. The simulation omits impacts, grasp forces and load detection.

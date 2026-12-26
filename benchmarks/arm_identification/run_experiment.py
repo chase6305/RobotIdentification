@@ -21,9 +21,10 @@ import numpy as np
 from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
                         export_identified_arm, export_payload, extract_arm,
                         flange_box_pose, payload_reference_errors, write_urdf)
-from capture_io import (dataset_header, output_directory, read_motion,
-                        read_replay_windows, reference_blocks, replay_slices,
-                        write_dataset, write_raw)
+from capture_io import (dataset_header, known_drive_parameters,
+                        output_directory, read_motion, read_replay_windows,
+                        reference_blocks, replay_slices, write_dataset,
+                        write_raw)
 from reference_plan import matches_reference_states
 
 OUTLIER_PROBABILITY = 0.01
@@ -175,16 +176,8 @@ def differentiation_metrics(estimated, measured, dof):
 
 def fit_native_arm(args, directory, metadata):
     nominal_path = directory / "nominal.urdf"
-    joints = metadata["joint_names"]
-    actuators = metadata.get("actuators")
-    drive = None
-    drive_options = []
-    if actuators:
-        drive = np.asarray([[
-            actuators[name]["armature_kg_m2"],
-            actuators[name]["viscous_nm_s_per_rad"]
-        ] for name in joints])
-        drive_options = drive.ravel().tolist()
+    drive = known_drive_parameters(metadata)
+    drive_options = drive.ravel().tolist() if drive is not None else []
     options = []
     if args.estimate_payload:
         options.append("payload")

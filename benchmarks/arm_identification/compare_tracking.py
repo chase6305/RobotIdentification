@@ -11,11 +11,13 @@ import subprocess
 import mujoco
 import numpy as np
 
-from capture_io import dataset_header, output_directory, read_motion, write_dataset
+from capture_io import (dataset_header, known_drive_parameters,
+                        output_directory, read_motion, write_dataset)
 from check_dynamics import drive_parameters
 from load_cycle import LoadCycle, load_cycle
 from reference_plan import ARMS
 
+MODELS = ("identified_arm", "identified_payload")
 DEFAULT_EXECUTABLE = Path("build/arm-identification/benchmark/arm_feedforward")
 
 
@@ -187,7 +189,14 @@ class TrackingExperiment:
                     peak_point_step=int(np.argmax(distance)))
 
 
-def prepare(directory, executable, name, attach, detach, *, event_steps=False):
+def prepare(directory,
+            executable,
+            name,
+            attach,
+            detach,
+            *,
+            event_steps=False,
+            model=MODELS[0]):
     joints = ARMS[name].joints
     root = directory / name
     robot = json.loads((directory / "report.json").read_text())["robots"][name]
@@ -206,9 +215,15 @@ def prepare(directory, executable, name, attach, detach, *, event_steps=False):
         raise ValueError("expected dense samples on the plant integration grid")
     states = motion[:, 1:1 + 3 * len(joints)]
     q, v, _ = np.split(states, 3, axis=1)
-    drive = drive_parameters(robot)
-    loaded = feedforward(executable, root / "identified_arm.urdf", joints,
-                         drive, states)
+    if model == "identified_arm":
+        drive = drive_parameters(robot)
+    elif model == "identified_payload":
+        prior = known_drive_parameters(robot)
+        drive = prior.T if prior is not None else np.zeros((2, len(joints)))
+    else:
+        raise ValueError("unknown fitted model")
+    loaded = feedforward(executable, root / (model + ".urdf"), joints, drive,
+                         states)
     empty = {}
     if len(cycle.plants) > 1:
         empty = feedforward(executable, root / "nominal.urdf", joints, drive,
@@ -225,8 +240,15 @@ def compare(directory,
             name,
             attach=None,
             detach=None,
-            switch_delay=0.):
-    experiment = prepare(directory, executable, name, attach, detach)
+            switch_delay=0.,
+            *,
+            model=MODELS[0]):
+    experiment = prepare(directory,
+                         executable,
+                         name,
+                         attach,
+                         detach,
+                         model=model)
     cycle = experiment.cycle
     delay = cycle.delay_steps(switch_delay)
     results = {}
@@ -237,6 +259,7 @@ def compare(directory,
             trace, results[strategy] = experiment.run(strategy, delay)
             write_dataset(stage / (strategy + ".csv"), trace, header)
         report = dict(robot=name,
+                      model=model,
                       reference="holdout_dense.csv",
                       reference_sha256=experiment.reference_sha256,
                       steps=cycle.steps,
@@ -254,6 +277,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--robot", choices=tuple(ARMS), required=True)
+    parser.add_argument("--model", choices=MODELS, default=MODELS[0])
     parser.add_argument("--executable", type=Path, default=DEFAULT_EXECUTABLE)
     parser.add_argument("--attach-at",
                         type=float,
@@ -268,9 +292,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        results = compare(args.directory, args.output, args.executable,
-                          args.robot, args.attach_at, args.detach_at,
-                          args.switch_delay)
+        results = compare(args.directory,
+                          args.output,
+                          args.executable,
+                          args.robot,
+                          args.attach_at,
+                          args.detach_at,
+                          args.switch_delay,
+                          model=args.model)
     except (OSError, ValueError, RuntimeError, KeyError,
             subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))
