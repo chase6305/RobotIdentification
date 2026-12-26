@@ -140,9 +140,21 @@ def check(directory, executable, name, output):
             raise ValueError(f"{name} incorrect timing selection")
 
     folder = output / "independent"
-    report = optimize(directory, folder, executable, name, start, start + 16,
-                      16, duration, 3, 4, 3)
+    report = optimize(directory,
+                      folder,
+                      executable,
+                      name,
+                      start,
+                      start + 16,
+                      16,
+                      duration,
+                      3,
+                      4,
+                      3,
+                      peak_limit_mm=1000.)
     verify(folder)
+    if report["acceptable_ranges"] != [[start, start + 16]]:
+        raise ValueError("incorrect pickup interval")
     with (folder / "tested.csv").open() as stream:
         measured = {
             (int(row["attach_step"]), int(row["attach_delay_steps"]),

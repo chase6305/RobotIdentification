@@ -66,6 +66,15 @@ class VerificationTest(unittest.TestCase):
                 self.trials[-1] = trial
                 self.assertRaises(ValueError, self.check)
 
+    def test_ranges(self):
+        self.report.update(peak_limit_mm=2., acceptable_ranges=[[1, 1]])
+        self.assertRaisesRegex(ValueError, "unresolved", self.check)
+        self.trials[1] = "3,0,3,3,20,0"
+        self.summaries[1] = "3,7,pruned,1,3,0,3"
+        self.check()
+        self.report["acceptable_ranges"] = [[1, 3]]
+        self.assertRaisesRegex(ValueError, "incorrect acceptable", self.check)
+
     def test_all_saturated(self):
         self.trials = ["1,0,3,2,15,2", "3,0,3,2,20,1"]
         self.summaries = ["1,5,saturated,1,2,0,3", "3,7,saturated,1,2,0,3"]

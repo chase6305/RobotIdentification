@@ -604,6 +604,18 @@ controller change must precede the final sample.
   The runner reuses empty motion before pickup and the loaded state before
   release across compatible trials.
 
+Add `--peak-limit-mm 1` to find **all** pickup times whose peak stays
+at or below 1 mm without saturation across the specified delay pairs.
+The normal minimax choice is still reported, even if it exceeds the limit.
+The extra `acceptable_ranges` field in `report.json` contains inclusive
+[first, last] step pairs, with spacing given by `attach_stride`. An empty
+list means no pickup met the limit. Use unit stride to check every step
+between the endpoints. For example, with an acceptable range [100, 108]
+at unit stride, a nominal pickup at 104 can shift by up to four steps
+in either direction if release shifts by the same amount. This is a
+simulation result for the specified motion and loads. The search fully
+tests every passing pickup, which can increase runtime for loose limits.
+
 Check one or more saved searches with Python 3.10+ and its standard library.
 
 ```bash

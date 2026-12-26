@@ -5,6 +5,7 @@ import csv
 from dataclasses import dataclass
 import heapq
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -33,18 +34,27 @@ class Candidate:
         self.saturated = bool(metrics["saturated_steps"])
 
 
-def search(starts, pickups, releases, simulate, record):
+def search(starts, pickups, releases, simulate, record, *, peak_limit_mm=None):
     """Minimize the maximum peak on a finite grid, breaking ties by start.
 
     A partially observed maximum is a lower bound, even for nonmonotone
     tracking errors. Only a fully tested, unsaturated candidate can supply
     the upper bound. No extrapolation from the corners is needed.
     """
+    if peak_limit_mm is not None and (not math.isfinite(peak_limit_mm) or
+                                      peak_limit_mm < 0):
+        raise ValueError("expected a finite nonnegative peak limit")
     candidates = [Candidate(start) for start in starts]
     corners = list(
         dict.fromkeys([(pickups[-1], releases[-1]), (0, releases[-1]),
                        (pickups[-1], 0)]))
     best = None
+
+    def can_prune(rank):
+        # Even after finding the optimum, finish all candidates that
+        # might pass the requested inclusive limit.
+        return (best is not None and rank >= best.rank and
+                (peak_limit_mm is None or rank[0] > peak_limit_mm))
 
     def evaluate(candidate, pairs):
         # The simulator and consumer need independent iterators. The second
@@ -53,7 +63,7 @@ def search(starts, pickups, releases, simulate, record):
         for pair, metrics in zip(pairs(), trials, strict=True):
             record(candidate.start, pair, metrics)
             candidate.observe(pair, metrics)
-            if candidate.saturated or (best and candidate.rank >= best.rank):
+            if candidate.saturated or can_prune(candidate.rank):
                 break
 
     def remaining():
@@ -73,7 +83,7 @@ def search(starts, pickups, releases, simulate, record):
     heapq.heapify(queue)
     while queue:
         rank, candidate = heapq.heappop(queue)
-        if best and rank >= best.rank:
+        if can_prune(rank):
             break
         if candidate.tested < len(corners):
             evaluate(candidate, lambda: iter(corners[1:]))
@@ -102,7 +112,8 @@ def optimize(directory,
              max_detach,
              delay_stride=1,
              *,
-             model=MODELS[0]):
+             model=MODELS[0],
+             peak_limit_mm=None):
     if (not 0 < first <= last or min(stride, duration, delay_stride) < 1 or
             not 0 <= max_attach < duration or max_detach < 0):
         raise ValueError("invalid pickup grid, carry duration or signal delay")
@@ -138,8 +149,12 @@ def optimize(directory,
                     metrics["peak_point_step"], metrics["saturated_steps"]
                 ])
 
-            candidates, best = search(starts, pickups, releases, simulate,
-                                      record)
+            candidates, best = search(starts,
+                                      pickups,
+                                      releases,
+                                      simulate,
+                                      record,
+                                      peak_limit_mm=peak_limit_mm)
         with (stage / "candidates.csv").open("w", newline="") as stream:
             rows = csv.writer(stream)
             rows.writerow([
@@ -177,6 +192,16 @@ def optimize(directory,
                       pairs_per_candidate=count,
                       evaluated=sum(c.tested for c in candidates),
                       choice=choice)
+        if peak_limit_mm is not None:
+            ranges = []
+            for c in candidates:
+                if c.saturated or c.peak > peak_limit_mm:
+                    continue
+                if ranges and ranges[-1][1] + stride == c.start:
+                    ranges[-1][1] = c.start
+                else:
+                    ranges.append([c.start, c.start])
+            report.update(peak_limit_mm=peak_limit_mm, acceptable_ranges=ranges)
         (stage / "report.json"
         ).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return report
@@ -195,6 +220,9 @@ def main():
     parser.add_argument("--max-attach-delay-steps", type=int, required=True)
     parser.add_argument("--max-detach-delay-steps", type=int, required=True)
     parser.add_argument("--delay-stride", type=int, default=1)
+    parser.add_argument("--peak-limit-mm",
+                        type=float,
+                        help="also find every pickup meeting this peak limit")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -209,7 +237,8 @@ def main():
                           args.max_attach_delay_steps,
                           args.max_detach_delay_steps,
                           args.delay_stride,
-                          model=args.model)
+                          model=args.model,
+                          peak_limit_mm=args.peak_limit_mm)
     except (OSError, ValueError, RuntimeError, KeyError,
             subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

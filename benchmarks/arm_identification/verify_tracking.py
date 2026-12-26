@@ -94,6 +94,24 @@ def verify(directory):
                       worst_peak_mm=peak)
     if choice != report["choice"]:
         raise ValueError("incorrect minimax choice")
+    if "peak_limit_mm" in report or "acceptable_ranges" in report:
+        limit = report["peak_limit_mm"]
+        if not math.isfinite(limit) or limit < 0:
+            raise ValueError("invalid peak limit")
+        eligible = [
+            on for on in starts
+            if on not in saturated and -worst[on][0] <= limit
+        ]
+        if any(counts[on] != count for on in eligible):
+            raise ValueError("unresolved pickup at or below peak limit")
+        checked = []
+        for lo, hi in report["acceptable_ranges"]:
+            if (lo not in starts or hi not in starts or lo > hi or
+                (checked and lo <= checked[-1] + stride)):
+                raise ValueError("invalid pickup range")
+            checked.extend(range(lo, hi + 1, stride))
+        if checked != eligible:
+            raise ValueError("incorrect acceptable pickup ranges")
     return report
 
 

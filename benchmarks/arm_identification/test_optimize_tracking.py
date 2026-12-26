@@ -10,7 +10,7 @@ from optimize_tracking import search
 
 class SearchTest(unittest.TestCase):
 
-    def check(self, values, clipped):
+    def check(self, values, clipped, limit=None):
         starts, pickups, releases = map(range, values.shape)
         pairs = list(itertools.product(pickups, releases))
         seen = set()
@@ -23,12 +23,26 @@ class SearchTest(unittest.TestCase):
                            saturated_steps=clipped[start, a, b])
 
         rows = []
-        candidates, best = search(
-            starts, pickups, releases, simulate,
-            lambda start, pair, row: rows.append((start, *pair)))
+        candidates, best = search(starts,
+                                  pickups,
+                                  releases,
+                                  simulate,
+                                  lambda start, pair, row: rows.append(
+                                      (start, *pair)),
+                                  peak_limit_mm=limit)
         self.assertEqual(len(rows), len(seen))
         self.assertEqual(sum(c.tested for c in candidates), len(seen))
         valid = [(values[i].max(), i) for i in starts if not clipped[i].any()]
+        if limit is not None:
+            expected = [i for peak, i in valid if peak <= limit]
+            actual = [
+                c.start
+                for c in candidates
+                if not c.saturated and c.peak <= limit
+            ]
+            self.assertEqual(actual, expected)
+            for i in actual:
+                self.assertEqual(candidates[i].tested, len(pairs))
         if not valid:
             self.assertIsNone(best)
             self.assertTrue(all(c.saturated for c in candidates))
@@ -50,6 +64,16 @@ class SearchTest(unittest.TestCase):
             values = rng.integers(0, 9, size=(28, a, b))
             for rate in (0., .03, 1.):
                 self.check(values, rng.random(values.shape) < rate)
+
+    def test_inclusive_limit(self):
+        rng = np.random.default_rng(31)
+        values = rng.integers(0, 6, size=(50, 3, 4))
+        values[0] = 0
+        clipped = rng.random(values.shape) < .02
+        for limit in (0., 3., 4., 5.):
+            self.check(values, clipped, limit)
+        for limit in (-1., np.inf, np.nan):
+            self.assertRaises(ValueError, self.check, values, clipped, limit)
 
     def test_interior_worst_and_late_tie(self):
         # The start with the best corners loses on an interior point. The
