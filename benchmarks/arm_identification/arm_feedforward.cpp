@@ -2,10 +2,9 @@
 // joints and contain drive inertia, viscous friction, then (q, v, a) samples.
 #include <robot_identification_pinocchio/feedforward.h>
 
-#include <pinocchio/parsers/urdf.hpp>
-
 #include <iomanip>
 #include <iostream>
+#include <pinocchio/parsers/urdf.hpp>
 #include <stdexcept>
 #include <string>
 
