@@ -15,6 +15,7 @@ from reference_plan import ARMS
 from simulation import ArmDynamics, inverse_dynamics
 from sweep_tracking import sweep
 from optimize_tracking import optimize
+from verify_tracking import verify
 
 
 def check(directory, executable, name, output):
@@ -141,6 +142,7 @@ def check(directory, executable, name, output):
     folder = output / "independent"
     report = optimize(directory, folder, executable, name, start, start + 16,
                       16, duration, 3, 4, 3)
+    verify(folder)
     with (folder / "tested.csv").open() as stream:
         measured = {
             (int(row["attach_step"]), int(row["attach_delay_steps"]),

@@ -604,6 +604,18 @@ controller change must precede the final sample.
   The runner reuses empty motion before pickup and the loaded state before
   release across compatible trials.
 
+Check one or more saved searches with Python 3.10+ and its standard library.
+
+```bash
+python3 "$arm/verify_tracking.py" build/pm01-independent
+```
+
+The verifier checks grid membership, duplicate trials, per-candidate
+summaries, saturation evidence and tie breaking. It requires the lowest
+observed bound among unsaturated candidates to belong to a fully tested
+pickup. This checks the selection given the recorded measurements. To
+validate the measurements themselves, rerun the simulation.
+
 Replay any tested pair with `compare_tracking.py`. Multiply the event and
 delay steps by `timestep_s` in the report. For example, these arguments
 select event steps 4608 and 5632 with delays 10 and 0 on the demo grid.
