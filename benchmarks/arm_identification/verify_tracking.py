@@ -38,7 +38,7 @@ def verify(directory):
     def valid(delay, limit):
         return delay == limit or (0 <= delay < limit and delay % inc == 0)
 
-    seen = set()
+    pending = {}
     worst = {}
     counts = {}
     saturated = set()
@@ -52,16 +52,26 @@ def verify(directory):
                 not math.isfinite(peak) or peak < 0 or not 0 <= step <= steps or
                 not 0 <= clipped <= steps):
             raise ValueError(f"invalid trial at {on}, {a}, {b}")
-        if (on, a, b) in seen:
+        # Most pickups are pruned after one trial. Its pair is already
+        # in worst. Allocate a set only if we see a second trial.
+        n = counts.get(on, 0)
+        if n == 1 and count > 1:
+            pending[on] = {worst[on][1:]}
+        if n == count or (n and (a, b) in pending[on]):
             raise ValueError(f"duplicate trial at {on}, {a}, {b}")
-        seen.add((on, a, b))
+        counts[on] = n + 1
+        if n:
+            if n + 1 == count:
+                # Every further row for a complete grid is a duplicate.
+                del pending[on]
+            else:
+                pending[on].add((a, b))
         if clipped:
             saturated.add(on)
-        counts[on] = counts.get(on, 0) + 1
         # Minimize negative peak, breaking ties by the delay pair.
         trial = (-peak, a, b)
         worst[on] = min(trial, worst.get(on, trial))
-    if len(seen) != report["evaluated"] or len(worst) != len(starts):
+    if sum(counts.values()) != report["evaluated"] or len(worst) != len(starts):
         raise ValueError("missing or miscounted trials")
 
     summaries = rows(

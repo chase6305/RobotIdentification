@@ -57,6 +57,22 @@ class VerificationTest(unittest.TestCase):
         self.summaries[1] = "3,7,pruned,1,1,0,3"
         self.assertRaisesRegex(ValueError, "unresolved", self.check)
 
+    def test_one_pair_per_pickup(self):
+        self.report.update(max_detach_delay_steps=0,
+                           pairs_per_candidate=1,
+                           evaluated=2)
+        self.report["choice"]["worst_detach_delay_steps"] = 0
+        self.trials = ["1,0,0,2,15,0", "3,0,0,2,20,0"]
+        self.summaries = ["1,5,complete,1,2,0,0", "3,7,complete,1,2,0,0"]
+        self.check()
+        self.trials.append(self.trials[0])
+        self.assertRaisesRegex(ValueError, "duplicate trial", self.check)
+
+    def test_repeat_after_complete_grid(self):
+        self.trials.append(self.trials[0])
+        self.report["evaluated"] += 1
+        self.assertRaisesRegex(ValueError, "duplicate trial", self.check)
+
     def test_invalid_trials(self):
         for trial in [
                 self.trials[0], "1,0,1,2,17,0", "1,0,2,nan,17,0",
