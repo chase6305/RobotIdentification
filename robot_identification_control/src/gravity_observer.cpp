@@ -32,21 +32,38 @@ public:
         base_ = Load(declare_parameter<std::string>("model_path", ""));
         const auto& model = base_->model();
         const auto path = declare_parameter<std::string>("loaded_model_path", "");
+        const auto mode = declare_parameter<std::string>("payload_mode", "flag");
+        if (mode != "flag" && mode != "state_topics") {
+            throw std::invalid_argument("payload_mode must be flag or state_topics");
+        }
+        if (mode == "state_topics" && path.empty()) {
+            throw std::invalid_argument("state_topics requires loaded_model_path");
+        }
         if (!path.empty()) {
             loaded_ = Load(path);
             if (loaded_->model().names != model.names) {
                 throw std::invalid_argument("loaded model must retain joint names and order");
             }
-            switch_ = create_subscription<Flag>("payload_attached", 1,
-                                                [this](Flag::ConstSharedPtr msg) { attached_ = msg->data; });
         }
         position_.resize(model.nq);
         effort_.resize(model.nv);
         result_.name.assign(model.names.begin() + 1, model.names.end());
         result_.effort.resize(model.nv);
         publisher_ = create_publisher<State>("gravity_effort", 1);
-        subscription_ = create_subscription<State>("joint_states", rclcpp::SensorDataQoS().keep_last(1),
-                                                   [this](State::ConstSharedPtr input) { Observe(*input); });
+        const auto qos = rclcpp::SensorDataQoS().keep_last(1);
+        subscription_ = create_subscription<State>("joint_states", qos, [this](State::ConstSharedPtr input) {
+            Observe(*input, attached_ ? *loaded_ : *base_);
+        });
+        if (mode == "state_topics") {
+            loaded_subscription_ = create_subscription<State>(
+                "loaded_joint_states", qos, [this](State::ConstSharedPtr input) { Observe(*input, *loaded_); });
+            if (std::string(subscription_->get_topic_name()) == loaded_subscription_->get_topic_name()) {
+                throw std::invalid_argument("loaded and empty joint states must use distinct topics");
+            }
+        } else if (loaded_) {
+            switch_ = create_subscription<Flag>("payload_attached", 1,
+                                                [this](Flag::ConstSharedPtr msg) { attached_ = msg->data; });
+        }
     }
 
 private:
@@ -66,13 +83,13 @@ private:
         return true;
     }
 
-    void Observe(const State& input) {
+    void Observe(const State& input, Feedforward& workspace) {
         if (input.name.size() != input.position.size() || !MapNames(input.name)) {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Incomplete or ambiguous joint state");
             return;
         }
         for (std::size_t i = 0; i < indices_.size(); ++i) position_[i] = input.position[indices_[i]];
-        if (!(attached_ ? loaded_ : base_)->Gravity(position_, effort_)) {
+        if (!workspace.Gravity(position_, effort_)) {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Invalid gravity input or result");
             return;
         }
@@ -88,7 +105,7 @@ private:
     std::vector<std::string> names_;
     std::vector<std::size_t> indices_;
     rclcpp::Subscription<Flag>::SharedPtr switch_;
-    rclcpp::Subscription<State>::SharedPtr subscription_;
+    rclcpp::Subscription<State>::SharedPtr subscription_, loaded_subscription_;
     rclcpp::Publisher<State>::SharedPtr publisher_;
 };
 }  // namespace
