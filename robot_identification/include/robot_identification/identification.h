@@ -37,6 +37,13 @@ struct RawDataset {
 // Portable processed dataset format:
 // time_s,q/<joint>...,dq/<joint>...,ddq/<joint>...,tau/<joint>...
 void WriteDatasetCsv(const Dataset& dataset, const std::string& path);
+// Stream generated rows without storing the complete dataset. The callback
+// fills the same Sample for each zero-based index. Each row is checked before
+// writing. A failure after opening the file may leave partial output.
+void WriteGeneratedDatasetCsv(const std::vector<std::string>& joint_names,
+                              std::size_t sample_count,
+                              const std::function<void(std::size_t, Sample&)>& generate,
+                              const std::string& path);
 [[nodiscard]] Dataset ReadDatasetCsv(const std::string& path);
 // Raw recorder format: time_s,q/<joint>...,tau/<joint>...
 void WriteRawDatasetCsv(const RawDataset& dataset, const std::string& path);
@@ -198,6 +205,28 @@ struct IdentificationResult {
 };
 
 [[nodiscard]] IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options = {});
+
+struct HuberComparison {
+    IdentificationResult least_squares;
+    IdentificationResult huber;
+    double huber_delta;
+};
+
+// Compare fits on the same data and reuse the least-squares solution as
+// IRLS iteration one. If supplied, select_delta is called once with the
+// least-squares residual and overrides options.huber_delta. It must leave
+// the problem unchanged.
+[[nodiscard]] HuberComparison SolveLeastSquaresAndHuber(
+    const RegressionProblem& problem,
+    SolverOptions options = {},
+    const std::function<double(const Eigen::VectorXd&)>& select_delta = {});
+
+// Opt in to reducing a tall, unregularized weighted system by Householder
+// QR before each SVD. This retains the original rows for residuals and Huber
+// updates but changes floating-point rounding. Other shapes, ridge fits, and
+// extreme observations at risk of overflow follow Solve's usual path.
+[[nodiscard]] IdentificationResult SolveWithQrReduction(const RegressionProblem& problem,
+                                                        const SolverOptions& options = {});
 
 struct ValidationMetrics {
     double rmse{0.0};

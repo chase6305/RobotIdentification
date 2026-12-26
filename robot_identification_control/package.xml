@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_identification_control</name>
+  <version>0.1.0</version>
+  <description>ROS 2 observer for model-based gravity compensation</description>
+  <maintainer email="maintainers@example.com">RobotIdentification contributors</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend version_gte="0.3.0">robot_identification_pinocchio</depend>
+  <depend>pinocchio</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <test_depend>rclpy</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

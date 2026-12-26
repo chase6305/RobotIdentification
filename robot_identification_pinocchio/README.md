@@ -78,3 +78,56 @@ backend API retains its core >=0.1.1 requirement.
 核心 >=0.2.0 时可将丰富批次的回归矩阵用于基参数分析，再包装本后端做受限
 Fourier 激励优化。基参数组合需与原始惯性值区分；原生 RNEA 集成测试包含独立
 轨迹验证，既有后端接口的最低核心版本仍为 0.1.1。
+
+## Gravity, friction and inverse dynamics
+
+Version 0.3.0 adds `<robot_identification_pinocchio/feedforward.h>`.
+Existing regressors require no migration. Rebuild consumers to use the new
+symbols. Construct one workspace for each loop and load configuration, then
+select the appropriate prebuilt workspace at a sample boundary.
+
+```cpp
+using robot_identification_pinocchio::Feedforward;
+using robot_identification_pinocchio::DriveTerms;
+
+// Outside the loop, with model and coefficients in the same joint order.
+DriveTerms drive;
+drive.drive_inertia = rotor;
+drive.viscous = damping;
+drive.coulomb = dry_friction;
+drive.coulomb_velocity_deadband = 0.01;
+Feedforward loaded(model, drive);
+Eigen::VectorXd effort(model.nv);
+
+// At each update use the method appropriate to the application.
+bool valid = loaded.Gravity(q, effort);
+// For full feedforward, use loaded.Compute(q, v, a, effort) instead.
+```
+
+The constructor copies the fixed-base model, which must have one scalar
+coordinate per joint. It allocates a private Pinocchio workspace and checks
+the coefficient sizes, finiteness and signs. Empty vectors mean zero.
+Only the constant bias may have a negative coefficient. Nonempty vectors
+must have `model.nv` entries. The Coulomb deadband must be finite and
+nonnegative. Invalid configuration throws `std::invalid_argument`.
+
+- `Gravity` computes the effort required to hold q against model gravity.
+  Set gravity in the base frame before construction. The demo uses
+  (0, 0, −9.81) m/s².
+- `Friction` returns Bv + C sign(v), elementwise. The sign term is zero
+  whenever |v| is at or below the deadband, matching `JointActuatorRegressor`.
+- `Compute` returns Pinocchio RNEA(q, v, a) + J a + friction(v) + bias.
+  Gravity is already included. A rotor inertia in the supplied model also
+  contributes to RNEA. Supply only the additional inertia in J.
+  For the arm benchmark, a driven whole-arm fit stores J and B in successive
+  pairs after the first 10 × DoF entries of `full_parameters`. The exported
+  URDF stores rigid inertias. The benchmark does not fit dry friction or bias.
+
+Use SI units. Revolute joints use rad, rad/s, rad/s², N·m, kg·m² and
+N·m·s/rad for q, v, a, effort, J and B. Prismatic equivalents use meters,
+newtons and kilograms. Keep the vectors allocated as `Eigen::VectorXd`.
+The update methods never resize them. They return false on wrong dimensions
+or nonfinite inputs or results and leave the destination unchanged.
+Discard that stale output on failure. No clamping, external wrench model,
+controller or hardware transport is included. Callers own feedback, limits,
+timing and failure handling. This API does not establish hard real-time deadlines.

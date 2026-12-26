@@ -8,6 +8,10 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
+
+from run_experiment import differentiation_metrics
+
 TIMESTAMPS = (0.0, 0.025, 0.069, 0.102, 0.16, 0.192, 0.244, 0.287, 0.301)
 
 
@@ -70,7 +74,72 @@ def periodic_fixture(timestamps):
     return raw, expected
 
 
+def check_differentiation_metrics():
+    measured = np.arange(63, dtype=float).reshape(7, 9)
+    measured.setflags(write=False)
+    expected = {
+        "position_rmse_rad": 1.,
+        "velocity_rmse_rad_s": 2.,
+        "acceleration_rmse_rad_s2": 3.,
+    }
+    for rows in (slice(None), slice(1, -1), [0, 3, 5]):
+        estimated = measured[rows] + [0, -1, 1, 2, -2, -3, 3, 5, 6]
+        estimated.setflags(write=False)
+        if differentiation_metrics(estimated, measured, 2) != expected:
+            raise ValueError("incorrect differentiation errors")
+    for timestamp in (1., measured[-1, 0] + 1.):
+        shifted = measured.copy()
+        shifted[-1, 0] = timestamp
+        try:
+            differentiation_metrics(shifted, measured, 2)
+        except ValueError:
+            continue
+        raise ValueError("accepted a timestamp absent from the reference")
+
+
+def check_training_pair(executable):
+    """The combined invocation must match both standalone fits exactly."""
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        expected = {}
+        for split, count in (("baseline", 33), ("optimized", 41)):
+            raw = directory / f"train_{split}_raw.csv"
+            rows, _ = periodic_fixture([i / (count - 1) for i in range(count)])
+            with raw.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream, lineterminator="\n")
+                writer.writerow(("time_s", "q/joint", "tau/joint"))
+                writer.writerows(rows)
+            individual = directory / f"{split}.csv"
+            metrics = subprocess.check_output([
+                executable, "preprocess", raw, individual, "2",
+                "periodic-fourier-huber", "-1.5"
+            ])
+            expected[split] = json.loads(metrics)
+        command = [
+            executable, "preprocess-training", directory, "2",
+            "periodic-fourier-huber", "-1.5"
+        ]
+        paired = json.loads(subprocess.check_output(command))
+        if paired != expected:
+            raise ValueError("training pair changed preprocessing metrics")
+        for split in expected:
+            actual = directory / f"train_{split}.csv"
+            if actual.read_bytes() != (directory / f"{split}.csv").read_bytes():
+                raise ValueError(
+                    f"training pair changed the {split} trajectory")
+
+        damaged = directory / "train_optimized_raw.csv"
+        with damaged.open("a", encoding="utf-8") as stream:
+            stream.write("invalid,0,0\n")
+        failure = subprocess.run(command, capture_output=True, text=True)
+        if failure.returncode != 1 or damaged.name not in failure.stderr:
+            raise ValueError(
+                "expected the malformed training file in the error")
+
+
 def check(executable):
+    check_differentiation_metrics()
+    check_training_pair(executable)
     rows = [(time, 2.0 + 0.4 * time - 0.7 * time**2 + 0.9 * time**3, 0.5 - time)
             for time in TIMESTAMPS]
     expected = [(time, position, 0.4 - 1.4 * time + 2.7 * time**2,

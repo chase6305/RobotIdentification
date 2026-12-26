@@ -52,6 +52,18 @@ bool ValidateRawInputs(const std::vector<std::string>& joint_names,
     return true;
 }
 
+bool ValidateSample(const Sample& sample, std::size_t dof, double previous_time, std::string* reason) {
+    if (!std::isfinite(sample.time_seconds) || sample.time_seconds <= previous_time) {
+        return Fail(reason, "sample timestamps must be finite and strictly increasing");
+    }
+    for (const auto* vector : {&sample.position, &sample.velocity, &sample.acceleration, &sample.torque}) {
+        if (vector->size() != static_cast<Eigen::Index>(dof) || !vector->allFinite()) {
+            return Fail(reason, "sample vectors must match the joint count and be finite");
+        }
+    }
+    return true;
+}
+
 }  // namespace detail
 
 bool Dataset::Validate(std::string* reason) const {
@@ -62,15 +74,8 @@ bool Dataset::Validate(std::string* reason) const {
     }
     double previous_time = -std::numeric_limits<double>::infinity();
     for (const auto& sample : samples) {
-        if (!std::isfinite(sample.time_seconds) || sample.time_seconds <= previous_time) {
-            return Fail(reason, "sample timestamps must be finite and strictly increasing");
-        }
+        if (!detail::ValidateSample(sample, dof(), previous_time, reason)) return false;
         previous_time = sample.time_seconds;
-        for (const auto* vector : {&sample.position, &sample.velocity, &sample.acceleration, &sample.torque}) {
-            if (vector->size() != static_cast<Eigen::Index>(dof()) || !vector->allFinite()) {
-                return Fail(reason, "sample vectors must match the joint count and be finite");
-            }
-        }
     }
     return true;
 }

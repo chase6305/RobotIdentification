@@ -22,6 +22,17 @@ or --design-only to export automatic reference points.
 The demo runs capture, raw-data fitting, forward replay, and model export.
 Use a new output directory for each experiment. The demo creates one by default.
 The refit reads a saved capture and reruns preprocessing and fitting.
+Use --principal-inertias with a whole-arm fit to diagonalize its link inertias
+before exporting the MuJoCo models. A refit inherits this setting.
+Pass --repeat-capture DIRECTORY for each additional synchronized original capture.
+Use --jobs 2 with --design-only or --refit to process two arms concurrently (default: 1).
+For torque-delay search, --jobs 2 can evaluate two candidate delays concurrently.
+Add --delay-solver qr-svd with --search-torque-delay-ms to reduce tall systems
+before each candidate solve. The default svd preserves earlier rounding.
+Use --delay-acceptance paired with a search to compare losses in 32 blocks
+per trajectory. Use --delay-acceptance crossfit to train on alternating samples
+of both trajectories and score the other samples. The default relative rule
+requires 2% improvement.
 
 PYTHON selects the base interpreter. ARM_IDENTIFICATION_BUILD_DIR selects the
 directory for the virtual environment and native build products.

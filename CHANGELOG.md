@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Pinocchio 0.3.0 adds preallocated gravity, friction and inverse dynamics
+  updates. Existing regressor clients need no source changes.
+- Add the optional ROS 2 gravity observer, pose holding comparisons with
+  selectable payload, Blender rendering and Isaac Sim kinematic replay.
+
 - Core 0.2.18 reads exact diagonal mass-matrix eigenvalues before normalization.
   Preserve weak positive directions beside large diagonal entries, including
   subnormals and exact threshold decisions. Check every off-diagonal entry for

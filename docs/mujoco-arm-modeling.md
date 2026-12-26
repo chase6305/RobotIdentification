@@ -1,6 +1,6 @@
 # PM01 和 OpenArm 单臂动力学建模
 
-本文以 `main` 上合入 PR #7 的实现和默认 `--demo` 为准。两条左臂各自作为固定基座的串联刚体系统建模。关节坐标系、转轴和限位来自资产 URDF，MuJoCo 负责生成状态和关节力矩，Pinocchio 负责建立动力学回归。 [PR #7](https://github.com/chase6305/RobotIdentification/pull/7) · [对应实现](https://github.com/chase6305/RobotIdentification/tree/1fb32f3232b23c5ec0e4df7ca102a45330ba5eb4/benchmarks/arm_identification)
+本文的代码行号和实验数据以 [PR #7](https://github.com/chase6305/RobotIdentification/pull/7) 合入时的版本为准。当前命令和选项见[实验指南](../benchmarks/arm_identification/README.md#quick-start)。两条左臂各自作为固定基座的串联刚体系统建模。关节坐标系、转轴和限位来自资产 URDF，MuJoCo 负责生成状态和关节力矩，Pinocchio 负责建立动力学回归。 [对应实现](https://github.com/chase6305/RobotIdentification/tree/1fb32f3232b23c5ec0e4df7ca102a45330ba5eb4/benchmarks/arm_identification)
 
 ```mermaid
 flowchart LR
@@ -84,12 +84,14 @@ $$
 ./scripts/run_arm_identification.sh --demo --output build/arms-modeling
 ```
 
-也可以用已记录的采集直接重跑。将下载包解压到 `build/arms-from-ci/`，使 `report.json`、`pm01/` 和 `openarm/` 直接位于该目录下。 [已验证采集包](https://github.com/chase6305/RobotIdentification/actions/runs/45548604109/artifacts/14992982273) · [CI 运行列表](https://github.com/chase6305/RobotIdentification/actions/workflows/arm-identification-ci.yml)
+要在同一份采集数据上重新辨识，直接使用上一步的输出目录。每次运行都要指定新的输出目录。
 
 ```bash
-./scripts/run_arm_identification.sh --refit build/arms-from-ci \
+./scripts/run_arm_identification.sh --refit build/arms-modeling \
   --summary --output build/arms-modeling-refit
 ```
+
+也可以从 [CI 运行列表](https://github.com/chase6305/RobotIdentification/actions/workflows/arm-identification-ci.yml) 选择一次成功运行，下载仍在保留期内的 `arm-identification-demo`。解压后，将上面 `--refit` 的输入路径换成直接包含 `report.json`、`pm01/` 和 `openarm/` 的目录。不同版本的采集结果可能略有差异。
 
 在相应输出目录的 `report.json` 中，用 `robots.<arm>.fit.physical_arm_fit` 查看整臂独立轨迹误差和模型重载回放，用 `robots.<arm>.fit.payload_fit.reference_errors` 查看负载质量、质心和惯量误差。 [输出文件说明](../benchmarks/arm_identification/README.md#outputs)
 

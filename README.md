@@ -10,6 +10,7 @@ PM01 和 OpenArm 的仿真快速开始见 [MuJoCo 手臂辨识实验](#mujoco-�
 |---|---|---|
 | `robot_identification` | 任意自由度数据、CSV、预处理、加权/ridge/Huber 求解、可观测性及物理验证 | Eigen |
 | `robot_identification_pinocchio` | 固定基 URDF 刚体动力学回归器 | Pinocchio |
+| [`robot_identification_control`](robot_identification_control/README.md) | 固定基重力补偿观察节点 | ROS 2 + Pinocchio |
 | `robot_identification_ros2` | `JointState.position/effort` 原始数据采集和会话元数据 | ROS 2 |
 | `robot_identification_tools` | 流式 CSV 检查、候选、评审和回滚工件 | Python 标准库 |
 
@@ -17,7 +18,7 @@ PM01 和 OpenArm 的仿真快速开始见 [MuJoCo 手臂辨识实验](#mujoco-�
 
 整批 Pinocchio 数据可用 `backend.BuildProblem(dataset)` 复用调用内工作区；单样本和通用后端组合继续使用 `Compute`。详见 [Pinocchio 后端](robot_identification_pinocchio/README.md)。
 
-核心 0.2.18 提供 QR 基参数约简、完整参数映射与受限 Fourier 激励优化，可与已有 Pinocchio 后端组合。[端到端示例](robot_identification/examples/identification_design_example.cpp)演示设计、拟合与独立验证；[算法说明与参考评估](docs/parameter-identification.md#参考项目评估与本次实现)记录公式、数值假设和限制。公开接口保持兼容，Pinocchio 后端为 0.2.2。
+核心 0.2.18 提供 QR 基参数约简、完整参数映射与受限 Fourier 激励优化，可与已有 Pinocchio 后端组合。[端到端示例](robot_identification/examples/identification_design_example.cpp)演示设计、拟合与独立验证；[算法说明与参考评估](docs/parameter-identification.md#参考项目评估与本次实现)记录公式、数值假设和限制。公开接口保持兼容，Pinocchio 后端为 0.3.0。
 
 [执行器动态网络方向](docs/parameter-identification.md#执行器动态网络方向)评估 `sunzhon/actuator_net`；[半隐式混合辨识](docs/parameter-identification.md#半隐式步进与物理学习混合辨识)提供可选合成原型，记录命令/反馈历史、标签单位和独立轨迹验证条件。
 
@@ -63,6 +64,8 @@ python3 -m pip install -r requirements-dev.txt
 
 ## MuJoCo 手臂辨识实验
 
+[重力补偿和可视化](benchmarks/arm_identification/README.md#offline-gravity-compensation)支持静态力矩导出、固定或切换负载下的悬停对比、Blender Cycles 高清渲染和 Isaac Sim 运动学回放。[运动跟踪实验](benchmarks/arm_identification/README.md#track-a-moving-reference-with-c-feedforward)可比较纯反馈、重力、重力加黏性摩擦和完整前馈，并扫描装卸时刻与模型切换延迟。[C++ 前馈接口](robot_identification_pinocchio/README.md#gravity-friction-and-inverse-dynamics)提供重力、摩擦和完整逆动力学计算。ROS 2 节点只发布估计值。
+
 一条命令跑完固定基座 PM01 左臂（5 轴）和 OpenArm 左臂（7 轴）的点位设计、MuJoCo 采集、动力学参数辨识和独立轨迹回放。启动脚本会创建独立环境并安装 Pinocchio 4.1.0 和 MuJoCo 3.13.0。
 
 ![PM01 和 OpenArm 左臂并排回放独立验证轨迹](docs/media/mujoco-arm-holdout.gif)
@@ -83,7 +86,13 @@ python3 -m pip install -r requirements-dev.txt
   --output build/arm-planned-demo
 ```
 
+给生成命令加上 `--jobs 2` 可以并行生成两套独立的左臂轨迹。单独校验点位只需 Python 和 NumPy，可运行 `python3 benchmarks/arm_identification/check_points.py build/arm-points --robot both --sample-count 401`。
+
 结果见 `build/arms-demo/report.json`，两条臂的点位、原始数据和 URDF、MJCF、MJB 模型分别保存在 `pm01/` 和 `openarm/`。每次运行使用新的输出目录。`--refit` 可用已有采集重跑辨识。[建模说明](docs/mujoco-arm-modeling.md) · [默认结果](benchmarks/arm_identification/README.md#default-demo-results) · [输出文件](benchmarks/arm_identification/README.md#outputs) · [重拟合](benchmarks/arm_identification/README.md#refit-a-capture)
+
+可用 [Drake、DART 或 PyBullet 离线复核](benchmarks/arm_identification/README.md#independent-dynamics-checks) 已导出的整臂模型。检查器在相同留出点上对比关节扭矩，有回放记录时还会复核位置误差。可选依赖单独安装，默认演示环境不变。
+
+同一份点位计划可用于多次同步采集。`--refit` 支持用 `--repeat-capture` 合并训练数据，再在主采集的独立验证轨迹上评估。[同步采集和聚合命令](benchmarks/arm_identification/README.md#refit-synchronized-repeats)
 
 ## 离线工具
 

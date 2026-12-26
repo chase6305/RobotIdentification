@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+from reference_plan import harmonic_states, matches_reference_states
+
 MAX_STEP_SECONDS = 0.001
 WARMUP_SECONDS = 3.0
 REFERENCE_CHUNK_STEPS = 16384
@@ -14,26 +16,52 @@ POSITION_GAIN_S2 = 10000.0
 VELOCITY_GAIN_S = 200.0
 
 
+def _set_principal_inertias(spec):
+    """Diagonalize full link-frame tensors from the identified arm URDF."""
+    for body in spec.bodies:
+        if not body.explicitinertial or np.isnan(body.fullinertia[0]):
+            continue
+        xx, yy, zz, xy, xz, yz = body.fullinertia
+        tensor = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
+        moments, axes = np.linalg.eigh(tensor)
+        if np.linalg.det(axes) < 0:
+            axes[:, 2] *= -1
+        # Clear the full tensor so the compiler uses the principal frame
+        # instead of running another approximate diagonalization.
+        body.fullinertia[:] = np.nan
+        body.inertia[:] = moments
+        mujoco.mju_mat2Quat(body.iquat, axes.ravel())
+
+
 @dataclass(frozen=True)
 class ArmDynamics:
     model: mujoco.MjModel
-    positions: np.ndarray
-    dofs: np.ndarray
+    positions: np.ndarray | slice
+    dofs: np.ndarray | slice
 
     @classmethod
-    def from_urdf(cls, urdf, joints, drive_parameters=None):
-        if drive_parameters is None:
+    def from_urdf(cls,
+                  urdf,
+                  joints,
+                  drive_parameters=None,
+                  *,
+                  principal_inertias=False):
+        if drive_parameters is None and not principal_inertias:
             model = mujoco.MjModel.from_xml_path(str(urdf))
         else:
             spec = mujoco.MjSpec.from_file(str(urdf))
-            for name, (armature, damping) in zip(joints,
-                                                 drive_parameters,
-                                                 strict=True):
-                joint = spec.joint(name)
-                if joint is None:
-                    raise ValueError(f"expected hinge joint {name} in {urdf}")
-                joint.armature = armature
-                joint.damping[0] = damping
+            if principal_inertias:
+                _set_principal_inertias(spec)
+            if drive_parameters is not None:
+                for name, (armature, damping) in zip(joints,
+                                                     drive_parameters,
+                                                     strict=True):
+                    joint = spec.joint(name)
+                    if joint is None:
+                        raise ValueError(
+                            f"expected hinge joint {name} in {urdf}")
+                    joint.armature = armature
+                    joint.damping[0] = damping
             model = spec.compile()
         model.opt.gravity[:] = (0.0, 0.0, -9.81)
         return cls._named_model(model, joints, urdf)
@@ -60,15 +88,25 @@ class ArmDynamics:
                     model.jnt_type[joint_ids] != mujoco.mjtJoint.mjJNT_HINGE)):
             raise ValueError(
                 f"expected exactly the requested hinge joints in {filename}")
-        return cls(model, model.jnt_qposadr[joint_ids],
-                   model.jnt_dofadr[joint_ids])
+        # A full slice avoids gathering and scattering the same natural order
+        # at every integration step. Keep explicit indices for permuted joints.
+        natural_order = np.arange(len(joints))
+
+        def selection(indices):
+            return slice(None) if np.array_equal(indices,
+                                                 natural_order) else indices
+
+        return cls(model, selection(model.jnt_qposadr[joint_ids]),
+                   selection(model.jnt_dofadr[joint_ids]))
 
     def inverse_torque(self, data, position, velocity, acceleration):
         data.qpos[self.positions] = position
         data.qvel[self.dofs] = velocity
         data.qacc[self.dofs] = acceleration
         mujoco.mj_inverse(self.model, data)
-        return data.qfrc_inverse[self.dofs]
+        # Array indexing already owns the result. Slices alias MuJoCo's data.
+        torque = data.qfrc_inverse[self.dofs]
+        return torque.copy() if isinstance(self.dofs, slice) else torque
 
 
 def save_contact_free_mjcf(model, filename):
@@ -202,48 +240,40 @@ def configure_integrator(model, step_seconds):
     model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_EULERDAMP)
 
 
-def replay_windows(plant, dense, window_count, window_seconds):
+def replay_windows(plant, windows, window_seconds):
     """Re-integrate a reloaded model under the recorded holdout torques."""
-    time = dense[:, 0]
-    last_start = int(np.searchsorted(time, time[-1] - window_seconds)) - 1
-    if (window_seconds <= 0.0 or last_start < 0 or
-            not 1 <= window_count <= last_start + 1):
-        raise ValueError(
-            "dense holdout cannot provide the requested replay windows")
-    positions, velocities, _, torques = np.split(dense[:, 1:], 4, axis=1)
-    dt = time[1] - time[0]
-    if not np.allclose(np.diff(time), dt, rtol=0.0, atol=1e-12):
-        raise ValueError("MuJoCo replay requires a uniform integration grid")
+    window_count = len(windows)
+    dt = windows[0][1, 0] - windows[0][0, 0]
     model = plant.model
     configure_integrator(model, dt)
     limits = model.jnt_range[model.dof_jntid[plant.dofs]]
     data = mujoco.MjData(model)
+    warning_counts = data.warning.number
+    lower, upper = limits.T
     complete = 0
     squared_error = 0.0
     terms = 0
     maximum_final_error = 0.0
-    for window in range(window_count):
-        start = window * last_start // max(1, window_count - 1)
-        end = int(np.searchsorted(time, time[start] + window_seconds))
+    for samples in windows:
+        positions, velocities, _, torques = np.split(samples[:, 1:], 4, axis=1)
         mujoco.mj_resetData(model, data)
-        data.qpos[plant.positions] = positions[start]
-        data.qvel[plant.dofs] = velocities[start]
+        data.qpos[plant.positions] = positions[0]
+        data.qvel[plant.dofs] = velocities[0]
         window_error = 0.0
-        for index in range(start, end):
+        for index in range(len(samples) - 1):
             data.qfrc_applied[plant.dofs] = torques[index]
             mujoco.mj_step(model, data)
             position = data.qpos[plant.positions]
-            if (data.nefc or data.warning.number.any() or
-                    not np.isfinite(position).all() or
-                    np.any(position < limits[:, 0]) or
-                    np.any(position > limits[:, 1])):
+            if (data.nefc or warning_counts.any() or
+                    not (np.isfinite(position) & (position >= lower) &
+                         (position <= upper)).all()):
                 break
             error = position - positions[index + 1]
             window_error += np.dot(error, error)
         else:
             complete += 1
             squared_error += window_error
-            terms += (end - start) * positions.shape[1]
+            terms += (len(samples) - 1) * positions.shape[1]
             maximum_final_error = max(maximum_final_error,
                                       float(np.max(np.abs(error))))
     all_complete = complete == window_count
@@ -259,21 +289,6 @@ def replay_windows(plant, dense, window_count, window_seconds):
         "maximum_final_position_error_rad":
             maximum_final_error if all_complete else None,
     }
-
-
-def harmonic_states(coefficients, time):
-    offset = np.asarray(coefficients["offset_rad"])
-    sine = np.asarray(coefficients["sin_rad"])
-    cosine = np.asarray(coefficients["cos_rad"])
-    omega = 2.0 * np.pi * coefficients["frequency_hz"] * np.arange(
-        1, sine.shape[1] + 1)
-    angle = time[:, np.newaxis] * omega
-    sin_angle, cos_angle = np.sin(angle), np.cos(angle)
-    position = offset + sin_angle @ sine.T + cos_angle @ cosine.T
-    velocity = cos_angle @ (omega * sine).T - sin_angle @ (omega * cosine).T
-    acceleration = -sin_angle @ (omega**2 * sine).T - cos_angle @ (omega**2 *
-                                                                   cosine).T
-    return position, velocity, acceleration
 
 
 def _reference_samples(coefficients, first, last, step_seconds):
@@ -373,13 +388,12 @@ def _rollout_motion(plant,
     configure_integrator(plant.model, step_seconds)
     plant_data = mujoco.MjData(plant.model)
     control_data = mujoco.MjData(controller.model)
+    warning_counts = plant_data.warning.number
+    if not np.isfinite(effort_limits).all():
+        raise ValueError(f"{name} requires finite effort limits")
     peak_command = np.zeros_like(effort_limits)
     negative_effort_limits = -effort_limits
-    natural_order = np.arange(len(effort_limits))
-    q_index = slice(None) if np.array_equal(plant.positions,
-                                            natural_order) else plant.positions
-    v_index = slice(None) if np.array_equal(plant.dofs,
-                                            natural_order) else plant.dofs
+    q_index, v_index = plant.positions, plant.dofs
     saturation_steps = 0
     row = 0
     for index, (q_ref, dq_ref, ddq_ref) in enumerate(references):
@@ -395,7 +409,10 @@ def _rollout_motion(plant,
         command = controller.inverse_torque(control_data, position, velocity,
                                             desired_acceleration)
         time = step * step_seconds
-        if not np.isfinite(command).all():
+        magnitude = np.abs(command)
+        # Only an out-of-bounds command can be nonfinite when limits are finite.
+        saturated = not (magnitude <= effort_limits).all()
+        if saturated and not np.isfinite(command).all():
             raise ValueError(
                 f"{name} computed non-finite torque at t={time:.6g} s")
         if control_data.nefc:
@@ -406,10 +423,9 @@ def _rollout_motion(plant,
         if not math.isfinite(clock_error) or clock_error > clock_tolerance:
             raise ValueError(
                 f"{name} simulation time became invalid at t={time:.6g} s")
-        magnitude = np.abs(command)
         np.maximum(peak_command, magnitude, out=peak_command)
         torque = command
-        if (magnitude > effort_limits).any():
+        if saturated:
             torque = np.clip(command, negative_effort_limits, effort_limits)
             saturation_steps += 1
         if delayed_torque_steps is not None:
@@ -443,7 +459,7 @@ def _rollout_motion(plant,
             mujoco.mj_step(plant.model, plant_data)
         else:
             mujoco.mj_forward(plant.model, plant_data)
-        if plant_data.nefc or plant_data.warning.number.any():
+        if plant_data.nefc or warning_counts.any():
             raise ValueError(
                 f"{name} MuJoCo constraint or integration warning at t={time:.6g} s"
             )

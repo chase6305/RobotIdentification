@@ -1,3 +1,4 @@
+#include <Eigen/QR>
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
@@ -95,7 +96,7 @@ double NormalizeRms(const MagnitudeStatistics& error, const MagnitudeStatistics&
 
 class WeightedSolveWorkspace {
 public:
-    WeightedSolveWorkspace(const RegressionProblem& problem, const SolverOptions& options)
+    WeightedSolveWorkspace(const RegressionProblem& problem, const SolverOptions& options, bool reduce_qr)
         : data_rows_(problem.regressor.rows()), ridge_rows_(options.ridge > 0.0 ? problem.regressor.cols() : 0) {
         if (data_rows_ > std::numeric_limits<Eigen::Index>::max() - ridge_rows_) {
             throw std::overflow_error("regularized regression row count overflowed");
@@ -105,7 +106,10 @@ public:
         weighted_observation_.resize(data_rows_ + ridge_rows_);
         sqrt_weights_.resize(data_rows_);
         const unsigned int diagnostics_options = ridge_rows_ == 0 ? Eigen::ComputeThinU | Eigen::ComputeThinV : 0;
-        diagnostic_svd_.emplace(data_rows_, parameter_count, diagnostics_options);
+        if (reduce_qr && ridge_rows_ == 0 && data_rows_ > parameter_count)
+            triangular_.resize(parameter_count, parameter_count);
+        diagnostic_svd_.emplace(triangular_.size() ? parameter_count : data_rows_, parameter_count,
+                                diagnostics_options);
         diagnostic_svd_->setThreshold(options.relative_rank_tolerance);
         if (ridge_rows_ > 0) {
             weighted_regressor_.bottomRows(ridge_rows_).setZero();
@@ -129,11 +133,20 @@ public:
         // Ridge solves need only the augmented decomposition during IRLS;
         // SetDiagnostics measures observability once with the final weights.
         if (ridge_rows_ == 0) {
-            diagnostic_svd_->compute(weighted_regressor_);
+            // A reflector update can overflow even when the projected
+            // observation fits in double. Leave headroom for dot products
+            // and subtraction, otherwise use the direct SVD for this iterate.
+            if (triangular_.size() &&
+                weighted_observation_.cwiseAbs().maxCoeff() <= std::numeric_limits<double>::max() / (4. * data_rows_)) {
+                ReduceWeightedSystem();
+                diagnostic_svd_->compute(triangular_);
+            } else {
+                diagnostic_svd_->compute(weighted_regressor_);
+            }
             if (!diagnostic_svd_->singularValues().allFinite()) {
                 throw std::runtime_error("regression diagnostic decomposition failed");
             }
-            result.parameters = diagnostic_svd_->solve(weighted_observation_);
+            result.parameters = diagnostic_svd_->solve(weighted_observation_.head(diagnostic_svd_->rows()));
         } else {
             regularized_svd_->compute(weighted_regressor_);
             if (!regularized_svd_->singularValues().allFinite()) {
@@ -221,18 +234,47 @@ public:
     }
 
 private:
+    void ReduceWeightedSystem() {
+        // For A = Q [R; 0], only the first n entries of Q' b affect the
+        // minimizer. Apply reflectors in place before discarding them. R
+        // retains A's singular values and right singular vectors for covariance.
+        const double maximum = weighted_regressor_.cwiseAbs().maxCoeff();
+        const double scale = maximum == 0. ? 1. : maximum;
+        weighted_regressor_ /= scale;
+        Eigen::HouseholderQR<Eigen::Ref<Eigen::MatrixXd>> qr(weighted_regressor_);
+        weighted_observation_.applyOnTheLeft(qr.householderQ().adjoint());
+        triangular_ = qr.matrixQR().topRows(triangular_.rows()).triangularView<Eigen::Upper>();
+        triangular_ *= scale;
+        if (!triangular_.allFinite() || !weighted_observation_.head(triangular_.rows()).allFinite())
+            throw std::overflow_error("QR reduction produced non-finite values");
+    }
+
     using Svd = Eigen::JacobiSVD<Eigen::MatrixXd>;
     Eigen::Index data_rows_, ridge_rows_;
-    Eigen::MatrixXd weighted_regressor_;
+    Eigen::MatrixXd weighted_regressor_, triangular_;
     Eigen::VectorXd weighted_observation_, sqrt_weights_;
     std::optional<Svd> diagnostic_svd_, regularized_svd_;
     Eigen::MatrixXd retained_basis_;
     Eigen::VectorXd retained_singular_values_;
 };
 
-}  // namespace
+bool UpdateHuberWeights(const Eigen::VectorXd& base,
+                        const Eigen::VectorXd& residual,
+                        double delta,
+                        Eigen::VectorXd& weights) {
+    bool changed = false;
+    for (Eigen::Index row = 0; row < residual.size(); ++row) {
+        const double next_weight = RobustRowWeight(base[row], delta, std::abs(residual[row]));
+        changed = changed || next_weight != weights[row];
+        weights[row] = next_weight;
+    }
+    return changed;
+}
 
-IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options) {
+IdentificationResult SolveImpl(const RegressionProblem& problem,
+                               const SolverOptions& options,
+                               bool reduce_qr,
+                               const IdentificationResult* initial = nullptr) {
     std::string reason;
     if (!problem.Validate(&reason)) throw std::invalid_argument("invalid regression problem: " + reason);
     if (!std::isfinite(options.ridge) || options.ridge < 0.0 || !std::isfinite(options.relative_rank_tolerance) ||
@@ -244,12 +286,23 @@ IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions
     Eigen::VectorXd weights = problem.row_weights;
     Eigen::VectorXd previous_parameters;
     IdentificationResult result;
-    WeightedSolveWorkspace workspace(problem, options);
-    Eigen::VectorXd robust_residual;
-    if (options.huber_delta > 0.0 && options.max_iterations > 1) robust_residual.resize(problem.regressor.rows());
     std::size_t iterations = 0;
     bool converged = options.huber_delta == 0.0;
     const std::size_t iteration_limit = options.huber_delta > 0.0 ? options.max_iterations : 1;
+    if (initial) {
+        // The initial fit already includes diagnostics for the base weights.
+        if (iteration_limit == 1 ||
+            !UpdateHuberWeights(problem.row_weights, initial->residual, options.huber_delta, weights)) {
+            result = *initial;
+            result.iterations = std::min<std::size_t>(iteration_limit, 2);
+            result.converged = converged || iteration_limit > 1;
+            return result;
+        }
+        previous_parameters = initial->parameters;
+        iterations = 1;
+    }
+    WeightedSolveWorkspace workspace(problem, options, reduce_qr);
+    Eigen::VectorXd robust_residual;
     for (; iterations < iteration_limit; ++iterations) {
         workspace.Compute(problem, weights, result);
         if (!result.parameters.allFinite()) throw std::runtime_error("parameter solution is non-finite");
@@ -262,15 +315,18 @@ IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions
         }
         // Only prepare another weighted solve when an iteration remains.
         if (options.huber_delta > 0.0 && iterations + 1 < iteration_limit) {
-            // Keep the current solution and recycle the older output buffer.
-            previous_parameters.swap(result.parameters);
-            robust_residual.noalias() = problem.regressor * previous_parameters;
+            robust_residual.noalias() = problem.regressor * result.parameters;
             robust_residual = problem.observation - robust_residual;
             if (!robust_residual.allFinite()) throw std::overflow_error("robust regression residuals are non-finite");
-            for (Eigen::Index row = 0; row < robust_residual.size(); ++row) {
-                const double absolute = std::abs(robust_residual[row]);
-                weights[row] = RobustRowWeight(problem.row_weights[row], options.huber_delta, absolute);
+            if (!UpdateHuberWeights(problem.row_weights, robust_residual, options.huber_delta, weights)) {
+                // The next IRLS iterate is identical. Count both iterates and
+                // keep this factorization for diagnostics and covariance.
+                iterations += 2;
+                converged = true;
+                break;
             }
+            // Keep the current solution and recycle the older output buffer.
+            previous_parameters.swap(result.parameters);
         }
     }
     result.predicted = problem.regressor * result.parameters;
@@ -286,6 +342,27 @@ IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions
     result.converged = converged;
     result.covariance = workspace.Covariance(result.residual, result.rank);
     return result;
+}
+
+}  // namespace
+
+IdentificationResult Solve(const RegressionProblem& problem, const SolverOptions& options) {
+    return SolveImpl(problem, options, false);
+}
+
+HuberComparison SolveLeastSquaresAndHuber(const RegressionProblem& problem,
+                                          SolverOptions options,
+                                          const std::function<double(const Eigen::VectorXd&)>& select_delta) {
+    SolverOptions initial_options = options;
+    initial_options.huber_delta = 0.;
+    auto initial = Solve(problem, initial_options);
+    if (select_delta) options.huber_delta = select_delta(initial.residual);
+    auto huber = SolveImpl(problem, options, false, &initial);
+    return {std::move(initial), std::move(huber), options.huber_delta};
+}
+
+IdentificationResult SolveWithQrReduction(const RegressionProblem& problem, const SolverOptions& options) {
+    return SolveImpl(problem, options, true);
 }
 
 ValidationMetrics ValidateParameters(const RegressionProblem& problem, const Eigen::VectorXd& parameters) {

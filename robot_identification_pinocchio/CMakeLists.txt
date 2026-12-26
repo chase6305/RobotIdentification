@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.15)
-project(robot_identification_pinocchio VERSION 0.2.2 LANGUAGES CXX)
+project(robot_identification_pinocchio VERSION 0.3.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(pinocchio REQUIRED)
 find_package(robot_identification 0.1.1 REQUIRED)
 
-add_library(robot_identification_pinocchio src/pinocchio_regressor.cpp)
+add_library(robot_identification_pinocchio src/pinocchio_regressor.cpp src/feedforward.cpp)
 add_library(robot_identification::pinocchio ALIAS robot_identification_pinocchio)
 set_target_properties(robot_identification_pinocchio PROPERTIES EXPORT_NAME pinocchio)
 target_compile_features(robot_identification_pinocchio PUBLIC cxx_std_17)
@@ -46,6 +46,10 @@ install(FILES README.md ../LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/robot_id
 include(CTest)
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
+  add_executable(feedforward_test test/feedforward_test.cpp)
+  target_link_libraries(feedforward_test PRIVATE robot_identification::pinocchio)
+  add_test(NAME feedforward_test COMMAND feedforward_test)
+
   add_executable(pinocchio_regressor_test test/pinocchio_regressor_test.cpp)
   target_link_libraries(pinocchio_regressor_test PRIVATE robot_identification::pinocchio Threads::Threads)
   add_test(NAME pinocchio_regressor_test COMMAND pinocchio_regressor_test)

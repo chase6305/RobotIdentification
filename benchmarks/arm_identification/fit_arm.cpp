@@ -3,9 +3,11 @@
 #include <robot_identification_pinocchio/pinocchio_regressor.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -14,7 +16,9 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
+#include "delay_acceptance.h"
 #include "forward_validation.h"
 #include "observable_parameters.h"
 #include "payload_fit.h"
@@ -25,6 +29,7 @@
 namespace {
 namespace fs = std::filesystem;
 using namespace robot_identification;
+using arm_identification::DelayAcceptance;
 using robot_identification_pinocchio::PinocchioRegressor;
 
 constexpr std::size_t kTrajectorySamples = 401;
@@ -76,7 +81,7 @@ public:
         return problem;
     }
 
-    [[nodiscard]] RegressionProblem Calibrate(const Dataset& dataset) {
+    [[nodiscard]] BaseParameterBasis Calibrate(const Dataset& dataset) {
         auto problem = BuildProblem(dataset);
         const Eigen::RowVectorXd scales = problem.regressor.cwiseAbs().colwise().maxCoeff();
         // Pinocchio can return roundoff in structurally zero inertia columns.
@@ -85,7 +90,7 @@ public:
         for (Eigen::Index column = 0; column < scales.size(); ++column)
             if (scales[column] <= roundoff_tolerance_) roundoff_columns_.push_back(column);
         ClearRoundoffColumns(problem.regressor);
-        return problem;
+        return BaseParameterBasis(problem.regressor);
     }
 
 private:
@@ -168,15 +173,16 @@ void WriteMotion(const HarmonicTrajectory& trajectory,
     const double period = duration / (sample_count - 1);
     const auto validation = ValidateExcitationTrajectory(trajectory, limits, duration, period);
     if (!validation.passed) throw std::runtime_error(path.string() + ": " + validation.reason);
-    Dataset dataset{names, {}};
-    dataset.samples.reserve(sample_count);
-    for (std::size_t index = 0; index < sample_count; ++index) {
-        const double time = duration * index / (sample_count - 1);
-        auto motion = trajectory.Evaluate(time);
-        dataset.samples.push_back({time, std::move(motion.position), std::move(motion.velocity),
-                                   std::move(motion.acceleration), Eigen::VectorXd::Zero(names.size())});
-    }
-    WriteDatasetCsv(dataset, path.string());
+    ExcitationSample motion;
+    const auto generate = [&](std::size_t index, Sample& sample) {
+        sample.time_seconds = duration * index / (sample_count - 1);
+        trajectory.EvaluateInto(sample.time_seconds, motion);
+        sample.position = motion.position;
+        sample.velocity = motion.velocity;
+        sample.acceleration = motion.acceleration;
+        sample.torque.setZero(names.size());
+    };
+    WriteGeneratedDatasetCsv(names, sample_count, generate, path.string());
 }
 
 void WriteQuality(const ExcitationDesignQuality& quality) {
@@ -234,8 +240,7 @@ void Design(const char* nominal_urdf,
                                   (.8 * velocity_limit).cwiseMin(4.), Eigen::VectorXd::Constant(model->nv, 25.),
                                   Eigen::VectorXd::Constant(model->nv, 160.)};
     const auto calibration = Calibration(*model, limits);
-    const auto full = arm->Calibrate(calibration);
-    const BaseParameterBasis basis(full.regressor);
+    const auto basis = arm->Calibrate(calibration);
     const BaseParameterRegressor base(arm, basis);
     const auto baseline = SeedDesign(limits, false, training_period);
     const auto holdout = SeedDesign(limits, true, holdout_period);
@@ -411,8 +416,7 @@ void Fit(const char* nominal_urdf,
         return arm->BuildProblem(ReadDatasetCsv((directory / filename).string()));
     };
     const auto calibration_data = ReadDatasetCsv((directory / "calibration.csv").string());
-    const auto calibration = arm->Calibrate(calibration_data);
-    const BaseParameterBasis basis(calibration.regressor);
+    const auto basis = arm->Calibrate(calibration_data);
     const auto holdout_data = ReadDatasetCsv((directory / "holdout.csv").string());
     auto full_holdout = arm->BuildProblem(holdout_data);
     const auto holdout = basis.ReduceProblem(full_holdout);
@@ -484,16 +488,16 @@ void Fit(const char* nominal_urdf,
         auto full_train = build(filename.c_str());
         const auto train = basis.ReduceProblem(full_train);
         if (!optimized || (!estimate_payload && !estimate_physical_arm)) full_train = {};
-        const auto ols = Solve(train);
-        SolverOptions options;
-        options.huber_delta = huber_delta ? *huber_delta
-                                          : arm_identification::HuberDeltaFromResiduals(
-                                                ols.residual, train.observation.cwiseAbs().maxCoeff());
-        auto robust = Solve(train, options);
+        auto fits = SolveLeastSquaresAndHuber(train, {}, [&](const Eigen::VectorXd& residual) {
+            return huber_delta
+                       ? *huber_delta
+                       : arm_identification::HuberDeltaFromResiduals(residual, train.observation.cwiseAbs().maxCoeff());
+        });
+        auto& robust = fits.huber;
         std::cout << ",\"" << name << "\":{\"ols\":";
-        WriteFit(ols, holdout, oracle, 0., validation);
+        WriteFit(fits.least_squares, holdout, oracle, 0., validation);
         std::cout << ",\"huber\":";
-        WriteFit(robust, holdout, oracle, options.huber_delta, validation);
+        WriteFit(robust, holdout, oracle, fits.huber_delta, validation);
         std::cout << '}';
         if (optimized) {
             WriteTorquePrediction(holdout_data, holdout.regressor * robust.parameters,
@@ -511,7 +515,7 @@ void Fit(const char* nominal_urdf,
                 optimized_covariance = std::move(robust.covariance);
             }
             optimized_parameters = std::move(robust.parameters);
-            optimized_delta = options.huber_delta;
+            optimized_delta = fits.huber_delta;
             if (estimate_payload) {
                 const auto payload_train =
                     arm_identification::PayloadRegression(full_train, payload_prior, payload_column);
@@ -579,7 +583,7 @@ void Fit(const char* nominal_urdf,
         }
         std::cout << '}';
         ArmRegression rigid_arm(model, false);
-        const BaseParameterBasis rigid_basis(rigid_arm.Calibrate(calibration_data).regressor);
+        const auto rigid_basis = rigid_arm.Calibrate(calibration_data);
         const auto rigid_train = rigid_basis.ReduceProblem(
             rigid_arm.BuildProblem(ReadDatasetCsv((directory / "train_optimized.csv").string())));
         const auto rigid_holdout = rigid_basis.ReduceProblem(rigid_arm.BuildProblem(holdout_data));
@@ -629,13 +633,34 @@ void ProcessRaw(
         std::cout << ",\"huber_delta_rad\":";
         WriteVector(huber_delta);
     }
+    std::cout << '}';
+}
+
+void ProcessTraining(const fs::path& directory, std::size_t size, std::string_view method, double delay_seconds) {
+    const auto process = [&](const std::string& split) {
+        const auto input = directory / ("train_" + split + "_raw.csv");
+        const auto output = directory / ("train_" + split + ".csv");
+        try {
+            ProcessRaw(input.c_str(), output.c_str(), size, method, delay_seconds);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(input.filename().string() + ": " + error.what());
+        }
+    };
+    std::cout << "{\"baseline\":";
+    process("baseline");
+    std::cout << ",\"optimized\":";
+    process("optimized");
     std::cout << "}\n";
 }
 
-double MeanHuberLoss(const RegressionProblem& problem, const Eigen::VectorXd& parameters, double delta) {
-    const Eigen::VectorXd absolute = (problem.observation - problem.regressor * parameters).cwiseAbs();
+double MeanHuberLoss(const Eigen::VectorXd& absolute,
+                     std::size_t samples,
+                     double delta,
+                     arm_identification::LossBlocks* blocks) {
     const Eigen::ArrayXd quadratic = absolute.array().min(delta);
-    return (.5 * quadratic.square() + delta * (absolute.array() - quadratic)).mean();
+    const auto losses = .5 * quadratic.square() + delta * (absolute.array() - quadratic);
+    if (blocks) *blocks = arm_identification::BlockLosses(losses.matrix(), samples);
+    return losses.mean();
 }
 
 RawDataset DelaySearchSamples(RawDataset raw) {
@@ -661,73 +686,168 @@ void EstimateTorqueDelay(const char* nominal_urdf,
                          std::size_t harmonics,
                          std::string_view method,
                          double huber_delta,
-                         bool actuator_terms) {
+                         bool actuator_terms,
+                         bool parallel,
+                         bool reduce_qr,
+                         DelayAcceptance acceptance) {
+    using arm_identification::PairedLoss;
+    const bool paired = acceptance != DelayAcceptance::Relative;
+    const bool cross_fit = acceptance == DelayAcceptance::CrossFit;
     if (method != "periodic-fourier" && method != "periodic-fourier-huber")
         throw std::invalid_argument("torque delay search requires a periodic Fourier estimator");
     if (maximum_delay_ms <= 0. || huber_delta <= 0.)
         throw std::invalid_argument("torque delay search requires a positive bound and Huber threshold");
     ArmRegression arm(LoadModel(nominal_urdf), actuator_terms);
-    const auto calibration = arm.Calibrate(ReadDatasetCsv((directory / "calibration.csv").string()));
-    const BaseParameterBasis basis(calibration.regressor);
+    const auto basis = arm.Calibrate(ReadDatasetCsv((directory / "calibration.csv").string()));
     const auto baseline = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_baseline_raw.csv").string()));
     const auto optimized = DelaySearchSamples(ReadRawDatasetCsv((directory / "train_optimized_raw.csv").string()));
+    if (paired)
+        arm_identification::RequireDelayBlocks(std::min(baseline.time_seconds.size(), optimized.time_seconds.size()));
     const bool robust = method == "periodic-fourier-huber";
     const auto baseline_model = arm_identification::FitPeriodicFourier(baseline, harmonics, robust);
     const auto optimized_model = arm_identification::FitPeriodicFourier(optimized, harmonics, robust);
     SolverOptions options;
     options.huber_delta = huber_delta;
-    options.max_iterations = 12;
+    // Limit per-candidate work in cross-fitting to the initial solve and
+    // two robust updates. Final identification retains its full budget.
+    options.max_iterations = cross_fit ? 3 : 12;
     options.convergence_tolerance = 1e-6;
     const auto build = [&](const RawDataset& raw, const arm_identification::PeriodicFourierModel& model,
                            double seconds) {
         const auto states = arm_identification::ReconstructPeriodicFourier(raw, model, seconds);
         return basis.ReduceProblem(arm.BuildProblem(states));
     };
+    const auto solve = reduce_qr ? SolveWithQrReduction : Solve;
     constexpr int kSearchSteps = 20;
     constexpr int kCoarseStep = 5;
     std::size_t evaluations = 0;
-    const auto milliseconds = [&](int index) { return (static_cast<double>(index) / kSearchSteps) * maximum_delay_ms; };
-    const auto score = [&](int index) {
-        ++evaluations;
-        const double seconds = milliseconds(index) / 1000.;
+    const auto milliseconds = [&](double index) { return (index / kSearchSteps) * maximum_delay_ms; };
+    const auto score = [&](double delay_ms, PairedLoss* blocks, bool require_valid = true) {
+        const double seconds = delay_ms / 1000.;
         const auto a = build(baseline, baseline_model, seconds);
         const auto b = build(optimized, optimized_model, seconds);
-        const auto fit_a = Solve(a, options);
-        const auto fit_b = Solve(b, options);
-        if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count())
-            throw std::runtime_error("torque delay search lost identifiable directions");
-        // Transfer each trajectory's fitted model to the other training trajectory.
-        const double loss =
-            .5 * (MeanHuberLoss(a, fit_b.parameters, huber_delta) + MeanHuberLoss(b, fit_a.parameters, huber_delta));
-        if (!std::isfinite(loss)) throw std::runtime_error("torque delay search loss is non-finite");
+        const auto fit_a = cross_fit ? solve(arm_identification::DelayFold(a, b, 0), options) : solve(a, options);
+        const auto fit_b = cross_fit ? solve(arm_identification::DelayFold(a, b, 1), options) : solve(b, options);
+        if (fit_a.rank != basis.parameter_count() || fit_b.rank != basis.parameter_count()) {
+            if (require_valid) throw std::runtime_error("torque delay search lost identifiable directions");
+            return std::numeric_limits<double>::infinity();
+        }
+        const auto evaluate = [&](const RegressionProblem& problem, const Eigen::VectorXd& transferred,
+                                  arm_identification::LossBlocks* trace) {
+            if (cross_fit)
+                return MeanHuberLoss(
+                    arm_identification::CrossFitResidual(problem, fit_a.parameters, fit_b.parameters).cwiseAbs(),
+                    problem.sample_count, huber_delta, trace);
+            return MeanHuberLoss((problem.observation - problem.regressor * transferred).cwiseAbs(),
+                                 problem.sample_count, huber_delta, trace);
+        };
+        const double loss = .5 * (evaluate(a, fit_b.parameters, blocks ? &blocks->baseline : nullptr) +
+                                  evaluate(b, fit_a.parameters, blocks ? &blocks->optimized : nullptr));
+        if (!std::isfinite(loss)) {
+            if (require_valid) throw std::runtime_error("torque delay search loss is non-finite");
+            return std::numeric_limits<double>::infinity();
+        }
         return loss;
     };
-    const double zero_loss = score(0);
+    std::array<double, 2 * kSearchSteps + 1> grid_losses;
+    std::vector<PairedLoss> comparisons(paired ? grid_losses.size() : 0);
+    grid_losses.fill(std::numeric_limits<double>::quiet_NaN());
     int best_index = 0;
-    double best_loss = zero_loss;
-    const auto test = [&](int index) {
-        const double loss = score(index);
-        if (loss < best_loss) {
-            best_loss = loss;
-            best_index = index;
+    double best_loss = std::numeric_limits<double>::infinity();
+    const auto search_grid = [&](const std::vector<int>& indices) {
+        // Each candidate owns both regressions and one distinct loss slot.
+        // Join before comparing in serial order to preserve ties and refinement.
+        const auto evaluate = [&](std::size_t first, std::size_t stride) {
+            for (std::size_t i = first; i < indices.size(); i += stride) {
+                const int index = indices[i];
+                grid_losses[index + kSearchSteps] =
+                    score(milliseconds(index), paired ? &comparisons[index + kSearchSteps] : nullptr);
+            }
+        };
+        if (parallel) {
+            auto pending = std::async(std::launch::async, evaluate, 1, 2);
+            evaluate(0, 2);
+            pending.get();
+        } else {
+            evaluate(0, 1);
+        }
+        evaluations += indices.size();
+        for (int index : indices) {
+            const double loss = grid_losses[index + kSearchSteps];
+            if (loss < best_loss) {
+                best_loss = loss;
+                best_index = index;
+            }
         }
     };
+    std::vector<int> coarse{0};
     for (int index = -kSearchSteps; index <= kSearchSteps; index += kCoarseStep)
-        if (index != 0) test(index);
+        if (index != 0) coarse.push_back(index);
+    search_grid(coarse);
+    const double zero_loss = grid_losses[kSearchSteps];
     const int lowest_index = std::max(-kSearchSteps, best_index - kCoarseStep + 1);
     const int highest_index = std::min(kSearchSteps, best_index + kCoarseStep - 1);
+    std::vector<int> fine;
     for (int index = lowest_index; index <= highest_index; ++index)
-        if (index % kCoarseStep != 0) test(index);
+        if (index % kCoarseStep != 0) fine.push_back(index);
+    search_grid(fine);
 
-    constexpr double kMinimumRelativeImprovement = .02;
-    const bool accepted = best_index != 0 && best_loss <= (1. - kMinimumRelativeImprovement) * zero_loss;
-    std::cout << "{\"delay_ms\":" << (accepted ? milliseconds(best_index) : 0.)
-              << ",\"best_trial_delay_ms\":" << milliseconds(best_index) << ",\"tested_delays\":" << evaluations
+    // Cross-fitted gains are compared to their paired variation rather
+    // than imposing the transfer-specific 0.5% floor on smaller gains.
+    const double minimum_improvement = cross_fit ? 0.
+                                                 : (paired ? arm_identification::kPairedMinimumImprovement
+                                                           : arm_identification::kRelativeMinimumImprovement);
+    arm_identification::PairedGain gain{};
+    if (paired) gain = CompareLosses(comparisons[kSearchSteps], comparisons[best_index + kSearchSteps]);
+    const bool accepted = best_index != 0 && best_loss <= (1. - minimum_improvement) * zero_loss &&
+                          (!paired || gain.supports(zero_loss, best_loss));
+    double best_delay_ms = milliseconds(best_index);
+    if (accepted && std::abs(best_index) < kSearchSteps) {
+        // Fit a parabola through the winning grid point and its evaluated neighbors.
+        const auto best_point = best_index + kSearchSteps;
+        const double left_rise = grid_losses[best_point - 1] - best_loss;
+        const double right_rise = grid_losses[best_point + 1] - best_loss;
+        const double curvature = left_rise + right_rise;
+        if (std::isfinite(curvature) && curvature > 0.) {
+            const double offset = .5 * (left_rise - right_rise) / curvature;
+            const double refined_delay_ms = milliseconds(best_index + offset);
+            if (refined_delay_ms != best_delay_ms) {
+                ++evaluations;
+                PairedLoss refined;
+                const double refined_loss =
+                    score(refined_delay_ms, paired ? &refined : nullptr, /*require_valid=*/false);
+                if (refined_loss < best_loss) {
+                    const auto refined_gain = paired ? CompareLosses(comparisons[kSearchSteps], refined) : gain;
+                    if (!paired || refined_gain.supports(zero_loss, refined_loss)) {
+                        best_delay_ms = refined_delay_ms;
+                        best_loss = refined_loss;
+                        gain = refined_gain;
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "{\"delay_ms\":" << (accepted ? best_delay_ms : 0.) << ",\"best_trial_delay_ms\":" << best_delay_ms
+              << (reduce_qr ? ",\"solver\":\"qr-svd\"" : "") << ",\"tested_delays\":" << evaluations
               << ",\"baseline_samples\":" << baseline.time_seconds.size()
               << ",\"optimized_samples\":" << optimized.time_seconds.size()
               << ",\"zero_delay_huber_loss\":" << zero_loss << ",\"best_trial_huber_loss\":" << best_loss
-              << ",\"minimum_relative_improvement\":" << kMinimumRelativeImprovement
-              << ",\"maximum_delay_ms\":" << maximum_delay_ms << ",\"huber_delta_nm\":" << huber_delta << "}\n";
+              << ",\"minimum_relative_improvement\":" << minimum_improvement
+              << ",\"maximum_delay_ms\":" << maximum_delay_ms << ",\"huber_delta_nm\":" << huber_delta;
+    if (paired) {
+        if (cross_fit)
+            std::cout << ",\"acceptance\":\"crossfit\",\"folds\":2,\"max_iterations_per_fold\":"
+                      << options.max_iterations;
+        else
+            std::cout << ",\"acceptance\":\"paired\"";
+        std::cout << ",\"blocks_per_trajectory\":" << arm_identification::kDelayBlocks
+                  << ",\"baseline_loss_reduction\":" << gain.baseline
+                  << ",\"optimized_loss_reduction\":" << gain.optimized
+                  << ",\"loss_reduction_standard_error\":" << gain.standard_error
+                  << ",\"relative_improvement_threshold\":" << arm_identification::kRelativeMinimumImprovement
+                  << ",\"standard_error_multiplier\":" << arm_identification::kDelayErrorMultiplier;
+    }
+    std::cout << "}\n";
 }
 
 std::size_t ParseCount(std::string_view value, const char* label) {
@@ -793,23 +913,47 @@ int main(int argc, char** argv) {
             for (int index = first_drive_argument; index < argc; ++index)
                 drive_parameters.push_back(ParseNonnegative(argv[index], "drive parameter"));
             Fit(argv[2], argv[3], delta, drive_parameters, estimate_payload, estimate_physical_arm);
-        } else if ((argc == 8 || argc == 9) && mode == "align") {
-            const bool actuators = argc == 9 && std::string_view(argv[8]) == "actuators";
-            if (argc == 9 && !actuators) throw std::invalid_argument("expected actuators as the final alignment flag");
+        } else if (argc >= 8 && mode == "align") {
+            bool parallel = false;
+            bool reduce_qr = false;
+            auto acceptance = DelayAcceptance::Relative;
+            const bool actuators = argc >= 9 && std::string_view(argv[8]) == "actuators";
+            for (int i = actuators ? 9 : 8; i < argc; ++i) {
+                const std::string_view option = argv[i];
+                if (option == "--qr-svd" && !reduce_qr) {
+                    reduce_qr = true;
+                } else if (option == "--paired" && acceptance == DelayAcceptance::Relative) {
+                    acceptance = DelayAcceptance::Paired;
+                } else if (option == "--crossfit" && acceptance == DelayAcceptance::Relative) {
+                    acceptance = DelayAcceptance::CrossFit;
+                } else if (option == "--jobs" && !parallel && i + 1 < argc && std::string_view(argv[i + 1]) == "2") {
+                    parallel = true;
+                    ++i;
+                } else {
+                    throw std::invalid_argument(
+                        "expected [actuators] [--qr-svd] [--paired|--crossfit] [--jobs 2] for alignment");
+                }
+            }
             EstimateTorqueDelay(argv[2], argv[3], ParseNonnegative(argv[4], "maximum delay"),
                                 ParseCount(argv[5], "Fourier harmonics"), argv[6],
-                                ParseNonnegative(argv[7], "Huber delta"), actuators);
+                                ParseNonnegative(argv[7], "Huber delta"), actuators, parallel, reduce_qr, acceptance);
+        } else if (argc == 6 && mode == "preprocess-training") {
+            ProcessTraining(argv[2], ParseCount(argv[3], "raw estimator size"), argv[4],
+                            ParseFinite(argv[5], "torque delay in milliseconds") / 1000.);
         } else if (argc >= 5 && argc <= 7 && mode == "preprocess") {
             ProcessRaw(argv[2], argv[3], ParseCount(argv[4], "raw estimator size"),
                        argc >= 6 ? argv[5] : "moving-average",
                        argc == 7 ? ParseFinite(argv[6], "torque delay in milliseconds") / 1000. : 0.);
+            std::cout << '\n';
         } else {
             std::cerr << "usage: arm_identification design NOMINAL_URDF DIRECTORY "
                          "[SAMPLES EVALUATIONS [TRAIN_PERIOD_S HOLDOUT_PERIOD_S] [actuators]]\n"
                          "       arm_identification fit NOMINAL_URDF DIRECTORY HUBER_DELTA_NM_OR_AUTO "
                          "[payload] [physical] [J1 B1 ...]\n"
                          "       arm_identification align NOMINAL_URDF DIRECTORY MAX_DELAY_MS HARMONICS FOURIER_METHOD "
-                         "HUBER_DELTA_NM [actuators]\n"
+                         "HUBER_DELTA_NM [actuators] [--qr-svd] [--paired|--crossfit] [--jobs 2]\n"
+                         "       arm_identification preprocess-training DIRECTORY WINDOW_OR_HARMONICS METHOD "
+                         "TORQUE_DELAY_MS\n"
                          "       arm_identification preprocess RAW_CSV PROCESSED_CSV WINDOW_OR_HARMONICS "
                          "[METHOD [TORQUE_DELAY_MS]]\n";
             return 2;
