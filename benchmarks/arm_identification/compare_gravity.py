@@ -11,7 +11,8 @@ import numpy as np
 from capture_io import dataset_header, output_directory, read_motion, write_dataset
 from gravity_compensation import Gravity
 from reference_plan import ARMS
-from simulation import ArmDynamics, configure_integrator
+from simulation import ArmDynamics
+from load_cycle import LoadCycle, load_cycle
 
 
 def simulate(plants, controllers, target, steps, effort, parent, center):
@@ -72,27 +73,13 @@ def simulate(plants, controllers, target, steps, effort, parent, center):
 
 
 @dataclass(frozen=True)
-class HoldingExperiment:
+class HoldingExperiment(LoadCycle):
     targets: np.ndarray
-    plants: dict
     controllers: dict
-    effort: np.ndarray
-    parent: str
-    center: np.ndarray
-    steps: int
-    timestep: float
-    attach_step: int | None
-    detach_step: int | None
 
     def schedules(self, delay):
         """Shift only fitted model changes. Keep the initial model at step 0."""
-        if delay < 0:
-            raise ValueError("switch delay cannot be negative")
-        if delay and len(self.plants) == 1:
-            raise ValueError("switch delay requires a payload change")
-        if max(self.plants) + delay >= self.steps:
-            raise ValueError(
-                "delayed compensation must start before the final step")
+        self.check_delay(delay)
         return {
             key: {
                 (k + delay if k else 0): model for k, model in schedule.items()
@@ -109,66 +96,22 @@ def prepare(directory, name, seconds, attach, detach):
     joints = ARMS[name].joints
     root = directory / name
     robot = json.loads((directory / "report.json").read_text())["robots"][name]
-    if "payload_center_xyz_m" not in robot:
-        raise ValueError("a simulated payload with a known center is required")
-    if tuple(robot["joint_names"]) != joints:
-        raise ValueError("unexpected joint order")
-    motion = read_motion(root / "holdout.csv", joints)
-    if not 0. < seconds <= 30.:
-        raise ValueError("expected duration in (0, 30] seconds")
-    targets = motion[:, 1:1 + len(joints)]
-    loaded = ArmDynamics.from_mjb(root / "truth.mjb", joints)
-    dt = loaded.model.opt.timestep
-    if not np.isfinite(dt) or dt <= 0.:
-        raise ValueError("invalid plant timestep")
-    steps = round(seconds / dt)
-    if not 1 <= steps <= 100000:
-        raise ValueError("expected 1 to 100000 integration steps")
-    effort = np.asarray(robot["joint_effort_limits_nm"], dtype=float)
-    if (effort.shape != targets.shape[1:] or not np.isfinite(effort).all() or
-            np.any(effort <= 0)):
-        raise ValueError("invalid effort limits")
+    cycle = load_cycle(root, joints, robot, seconds, attach, detach)
+    targets = read_motion(root / "holdout.csv", joints)[:, 1:1 + len(joints)]
     nominal = ArmDynamics.from_urdf(root / "nominal.urdf", joints)
-    plants = {0: loaded}
     modes = {"feedback": {0: None}, "nominal": {0: nominal}}
-
-    def event_step(at):
-        if at is None:
-            return None
-        if not 0. < at < seconds or not 0 < round(at / dt) < steps:
-            raise ValueError("payload changes must occur at interior steps")
-        return round(at / dt)
-
-    on, off = event_step(attach), event_step(detach)
-    if on is not None and off is not None and on >= off:
-        raise ValueError("attachment must precede detachment")
-    if on is not None or off is not None:
-        drive = np.column_stack([
-            loaded.model.dof_armature[loaded.dofs],
-            loaded.model.dof_damping[loaded.dofs]
-        ])
-        empty = ArmDynamics.from_urdf(root / "nominal.urdf", joints, drive)
-        configure_integrator(empty.model, dt)
-        if on is not None:
-            plants = {0: empty, on: loaded}
-        if off is not None:
-            plants[off] = empty
+    loaded = cycle.plants[cycle.attach_step or 0]
     for key in ("identified_arm", "identified_payload"):
         path = root / (key + ".xml")
         if path.exists():
             fitted = ArmDynamics.from_mjcf(path, joints)
             modes[key] = {
                 k: fitted if plant is loaded else nominal
-                for k, plant in plants.items()
+                for k, plant in cycle.plants.items()
             }
     if len(modes) == 2:
         raise ValueError("export a fitted arm or payload first")
-    center = np.asarray(robot["payload_center_xyz_m"], dtype=float)
-    if center.shape != (3,) or not np.isfinite(center).all():
-        raise ValueError("invalid payload center")
-    return HoldingExperiment(targets, plants, modes, effort,
-                             robot["payload_parent"], center, steps, dt, on,
-                             off)
+    return HoldingExperiment(**vars(cycle), targets=targets, controllers=modes)
 
 
 def compare(directory,
@@ -182,11 +125,7 @@ def compare(directory,
     experiment = prepare(directory, name, seconds, attach, detach)
     if not 0 <= pose < len(experiment.targets):
         raise ValueError("invalid pose index")
-    if not 0. <= switch_delay < seconds:
-        raise ValueError("switch delay must be in [0, duration)")
-    if switch_delay and attach is None and detach is None:
-        raise ValueError("switch delay requires attachment or detachment")
-    delay = round(switch_delay / experiment.timestep)
+    delay = experiment.delay_steps(switch_delay)
     modes = experiment.schedules(delay)
     joints = ARMS[name].joints
     results = {}
