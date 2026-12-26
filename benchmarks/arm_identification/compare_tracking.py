@@ -132,7 +132,11 @@ class TrackingExperiment:
         positions = trace[:, 1:n + 1]
         torques = trace[:, n + 1:-1]
         lower = -cycle.effort
-        for i in steps:
+        # Record the pre-step tool frames. Distances to the
+        # reference are diagnostics, so evaluate them together after stepping.
+        origins = np.empty((len(steps), 3))
+        rotations = np.empty((len(steps), 3, 3))
+        for j, i in enumerate(steps):
             if i in cycle.plants:
                 plant = cycle.plants[i]
                 data = mujoco.MjData(plant.model)
@@ -158,9 +162,13 @@ class TrackingExperiment:
                 raise ValueError(
                     f"{strategy}: constraint or warning at step {i}")
             # mj_step leaves the body frames at the pre-integration pose.
-            delta = origin + rotation @ cycle.center - self.points[i]
-            trace[i, -1] = 1000. * np.sqrt(delta @ delta)
+            origins[j] = origin
+            rotations[j] = rotation
             q, v = data.qpos[plant.positions], data.qvel[plant.dofs]
+        rows = slice(steps.start, steps.stop)
+        delta = origins + rotations @ cycle.center - self.points[rows]
+        squared = np.vecdot(delta, delta)
+        trace[rows, -1] = 1000. * np.sqrt(squared)
         return q, v, saturation
 
     def _metrics(self, trace, saturation):
