@@ -5,21 +5,27 @@ import copy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-import mujoco
+# The benchmark uses dynamics without a renderer.
+if __name__ == "__main__":
+    os.environ.setdefault("MUJOCO_GL", "disable")
+
 import numpy as np
 
 from arm_models import (ARMS, PAYLOAD_SIZE_METERS, add_payload,
                         export_identified_arm, export_payload, extract_arm,
                         flange_box_pose, payload_reference_errors, write_urdf)
-from capture_io import dataset_header, read_motion, write_dataset, write_raw
-from simulation import (ArmDynamics, harmonic_states, inverse_dynamics, rollout,
-                        validate_workspace)
+from capture_io import (dataset_header, known_drive_parameters,
+                        output_directory, read_motion, read_replay_windows,
+                        reference_blocks, replay_slices, write_dataset,
+                        write_raw)
+from reference_plan import matches_reference_states
 
 OUTLIER_PROBABILITY = 0.01
 FOURIER_ESTIMATORS = ("periodic-fourier", "periodic-fourier-huber")
@@ -30,6 +36,19 @@ REFERENCE_DEFAULTS = {
     "training_period_s": 8.0,
     "holdout_period_s": 6.25,
 }
+
+
+def mujoco_version(design_only):
+    if design_only:
+        # Record the installed version without initializing the simulator.
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            return version("mujoco")
+        except PackageNotFoundError:
+            # A source build can be importable without distribution metadata.
+            pass
+    import mujoco
+    return mujoco.__version__
 
 
 def configure_reference_plan(args):
@@ -77,30 +96,31 @@ def copy_arm_reference_plan(args, name, directory, joints, source_hash):
         )
     design = record["design"]
     source = args.reference_plan / name
+    motions = {}
     for split in ("baseline", "optimized", "holdout"):
         filename = f"{split}_states.csv"
         destination = directory / filename
         shutil.copyfile(source / filename, destination)
-        points = read_motion(destination, joints)
+        motion = None if args.design_only else read_motion(destination, joints)
         period = args.holdout_period_s if split == "holdout" else args.training_period_s
-        if len(points) != args.sample_count or not np.allclose(
-                points[:, 0],
-                np.linspace(0.0, period, args.sample_count),
-                rtol=0.0,
-                atol=1e-12):
-            raise ValueError(
-                f"{name}/{split}: saved timestamps disagree with the plan")
-        state = np.hstack(
-            harmonic_states(design["references"][split], points[:, 0]))
-        recorded = points[:, 1:-len(joints)]
-        if state.shape != recorded.shape or not np.allclose(
-                state, recorded, rtol=0.0, atol=1e-12):
-            raise ValueError(
-                f"{name}/{split}: saved states disagree with the Fourier coefficients"
-            )
+        for points, expected in reference_blocks(destination,
+                                                 joints,
+                                                 args.sample_count,
+                                                 period,
+                                                 motion=motion):
+            if not np.allclose(points[:, 0], expected, rtol=0.0, atol=1e-12):
+                raise ValueError(
+                    f"{name}/{split}: saved timestamps disagree with the plan")
+            if not matches_reference_states(design["references"][split], points,
+                                            len(joints)):
+                raise ValueError(
+                    f"{name}/{split}: saved states disagree with the Fourier coefficients"
+                )
+        if motion is not None:
+            motions[split] = motion
     shutil.copyfile(source / "calibration.csv", directory / "calibration.csv")
     read_motion(directory / "calibration.csv", joints)
-    return design
+    return design, motions
 
 
 def make_noise(shape, seed, standard_deviation, outlier_amplitude):
@@ -112,6 +132,10 @@ def make_noise(shape, seed, standard_deviation, outlier_amplitude):
         mask.sum()) if outlier_amplitude else 0
 
 
+class NativeUsageError(ValueError):
+    """The native executable rejected the command line."""
+
+
 def run_cpp(executable, *args):
     try:
         result = subprocess.run([str(executable), *map(str, args)],
@@ -121,39 +145,39 @@ def run_cpp(executable, *args):
     except subprocess.CalledProcessError as error:
         message = error.stderr.strip(
         ) or f"arm_identification exited {error.returncode}"
-        raise ValueError(f"{args[0]} {args[1]}: {message}") from error
+        exception = NativeUsageError if error.returncode == 2 else ValueError
+        raise exception(f"{args[0]} {args[1]}: {message}") from error
     return json.loads(result.stdout)
 
 
 def differentiation_metrics(estimated, measured, dof):
-    indices = np.searchsorted(measured[:, 0], estimated[:, 0])
-    if np.any(indices == len(measured)) or not np.array_equal(
-            estimated[:, 0], measured[indices, 0]):
-        raise ValueError("raw and processed dataset timestamps do not align")
-    error = estimated[:, 1:1 + 3 * dof] - measured[indices, 1:1 + 3 * dof]
-    return {
-        name: float(np.sqrt(np.mean(group**2))) for name, group in zip((
-            "position_rmse_rad", "velocity_rmse_rad_s",
-            "acceleration_rmse_rad_s2"), np.split(error, 3, axis=1))
-    }
+    # Fourier keeps the full trace. Centered estimators trim both ends equally.
+    trim = (len(measured) - len(estimated)) // 2
+    rows = slice(trim, trim + len(estimated))
+    if not np.array_equal(estimated[:, 0], measured[rows, 0]):
+        rows = np.searchsorted(measured[:, 0], estimated[:, 0])
+        if np.any(rows == len(measured)) or not np.array_equal(
+                estimated[:, 0], measured[rows, 0]):
+            raise ValueError(
+                "raw and processed dataset timestamps do not align")
+
+    metrics = {}
+    error = np.empty((len(estimated), dof),
+                     dtype=np.result_type(estimated, measured))
+    for index, name in enumerate(("position_rmse_rad", "velocity_rmse_rad_s",
+                                  "acceleration_rmse_rad_s2")):
+        start = 1 + index * dof
+        columns = slice(start, start + dof)
+        np.subtract(estimated[:, columns], measured[rows, columns], out=error)
+        np.square(error, out=error)
+        metrics[name] = float(np.sqrt(np.mean(error)))
+    return metrics
 
 
-def fit_captured_arm(args,
-                     directory,
-                     metadata,
-                     holdout=None,
-                     dense_holdout=None):
+def fit_native_arm(args, directory, metadata):
     nominal_path = directory / "nominal.urdf"
-    joints = metadata["joint_names"]
-    actuators = metadata.get("actuators")
-    drive = None
-    drive_options = []
-    if actuators:
-        drive = np.asarray([[
-            actuators[name]["armature_kg_m2"],
-            actuators[name]["viscous_nm_s_per_rad"]
-        ] for name in joints])
-        drive_options = drive.ravel().tolist()
+    drive = known_drive_parameters(metadata)
+    drive_options = drive.ravel().tolist() if drive is not None else []
     options = []
     if args.estimate_payload:
         options.append("payload")
@@ -162,16 +186,38 @@ def fit_captured_arm(args,
     huber = "auto" if args.huber_auto else args.huber_delta_nm
     fit = run_cpp(args.executable, "fit", nominal_path, directory, huber,
                   *options, *drive_options)
+    return fit, drive
+
+
+def export_arm_fit(args,
+                   directory,
+                   metadata,
+                   fit,
+                   drive,
+                   holdout=None,
+                   dense_holdout=None):
+    nominal_path = directory / "nominal.urdf"
+    joints = metadata["joint_names"]
     if args.estimate_payload or args.estimate_arm:
+        windows = None
         if holdout is None:
             holdout = read_motion(directory / "holdout.csv", joints)
             dense_path = directory / "holdout_dense.csv"
             if dense_path.is_file():
-                # Payload-only exports use the trace to recover its time step.
-                max_rows = None if args.estimate_arm else 3
-                dense_holdout = read_motion(dense_path,
-                                            joints,
-                                            max_rows=max_rows)
+                if args.estimate_arm:
+                    replay = fit["replay"]["physical_arm"]
+                    windows = read_replay_windows(dense_path, joints,
+                                                  replay["windows"],
+                                                  replay["window_seconds"])
+                    dense_holdout = windows[0]
+                else:
+                    # Payload-only exports need just the integration step.
+                    dense_holdout = read_motion(dense_path, joints, max_rows=3)
+        elif args.estimate_arm and dense_holdout is not None:
+            replay = fit["replay"]["physical_arm"]
+            spans = replay_slices(dense_holdout[:, 0], replay["windows"],
+                                  replay["window_seconds"])
+            windows = [dense_holdout[span] for span in spans]
         nominal = ET.parse(nominal_path).getroot()
         effort = np.asarray(metadata["joint_effort_limits_nm"])
         if args.estimate_payload:
@@ -184,10 +230,17 @@ def fit_captured_arm(args,
                                directory, joints, drive, holdout, dense_holdout,
                                effort)
         if args.estimate_arm:
-            identified = export_identified_arm(fit, nominal, directory, joints,
-                                               holdout, dense_holdout)
+            identified = export_identified_arm(
+                fit,
+                nominal,
+                directory,
+                joints,
+                holdout,
+                windows,
+                principal_inertias=args.principal_inertias)
             limits = metadata["design"].get("kinematic_limits")
             if limits is not None:
+                from simulation import ArmDynamics, validate_workspace
                 truth = ArmDynamics.from_urdf(directory / "truth.urdf", joints,
                                               drive)
                 nominal_arm = ArmDynamics.from_urdf(nominal_path, joints)
@@ -195,6 +248,25 @@ def fit_captured_arm(args,
                     "workspace_validation"] = validate_workspace(
                         truth, nominal_arm, identified, limits, effort)
     return fit
+
+
+def fit_captured_arm(args,
+                     directory,
+                     metadata,
+                     holdout=None,
+                     dense_holdout=None):
+    fit, drive = fit_native_arm(args, directory, metadata)
+    return export_arm_fit(args, directory, metadata, fit, drive, holdout,
+                          dense_holdout)
+
+
+def add_inertia_export_argument(parser):
+    parser.add_argument(
+        "--principal-inertias",
+        action=argparse.BooleanOptionalAction,
+        help=
+        "diagonalize the identified arm tensors before MuJoCo export (requires --estimate-arm)"
+    )
 
 
 def add_torque_alignment_arguments(parser):
@@ -210,9 +282,29 @@ def add_torque_alignment_arguments(parser):
         help=
         "estimate a signed torque delay within plus or minus BOUND milliseconds"
     )
+    parser.add_argument(
+        "--delay-solver",
+        choices=("svd", "qr-svd"),
+        help="solver for --search-torque-delay-ms only (default: svd). "
+        "qr-svd reduces tall systems before solving and can change rounding")
+
+    parser.add_argument(
+        "--delay-acceptance",
+        choices=("relative", "paired", "crossfit"),
+        help=
+        "score shifts by relative loss (default), paired transfer or two-fold cross-fitting"
+    )
 
 
-def select_torque_alignment(args, directory, metadata):
+def validate_delay_search_options(parser, args):
+    if args.search_torque_delay_ms is None:
+        if args.delay_solver is not None:
+            parser.error("--delay-solver requires --search-torque-delay-ms")
+        if args.delay_acceptance is not None:
+            parser.error("--delay-acceptance requires --search-torque-delay-ms")
+
+
+def select_torque_alignment(args, directory, metadata, *, parallel=False):
     if args.search_torque_delay_ms is not None:
         bound = args.search_torque_delay_ms
         if not math.isfinite(
@@ -223,9 +315,16 @@ def select_torque_alignment(args, directory, metadata):
             )
         actuator_options = ["actuators"] if metadata.get("actuators") else []
         search_delta = 0.06 if args.huber_auto else args.huber_delta_nm
-        return run_cpp(args.executable, "align", directory / "nominal.urdf",
-                       directory, bound, args.raw_harmonics, args.raw_estimator,
-                       search_delta, *actuator_options)
+        command = ("align", directory / "nominal.urdf", directory, bound,
+                   args.raw_harmonics, args.raw_estimator, search_delta,
+                   *actuator_options)
+        if args.delay_solver == "qr-svd":
+            command += ("--qr-svd",)
+        if args.delay_acceptance in ("paired", "crossfit"):
+            command += ("--" + args.delay_acceptance,)
+        if parallel:
+            command += ("--jobs", 2)
+        return run_cpp(args.executable, *command)
     if args.align_torque_ms is not None:
         alignment = {"delay_ms": args.align_torque_ms}
     else:
@@ -239,22 +338,35 @@ def select_torque_alignment(args, directory, metadata):
     return alignment
 
 
-def preprocess_training_split(args, directory, split, delay):
+def preprocess_training_files(executable, directory, size, method, delay=0.0):
+    try:
+        return run_cpp(executable, "preprocess-training", directory, size,
+                       method, delay)
+    except NativeUsageError:
+        # Older standalone builds only support one input at a time.
+        return {
+            split:
+                run_cpp(executable, "preprocess",
+                        directory / f"train_{split}_raw.csv",
+                        directory / f"train_{split}.csv", size, method, delay)
+            for split in ("baseline", "optimized")
+        }
+
+
+def preprocess_training(args, directory, delay):
     size = (args.raw_harmonics
             if args.raw_estimator in FOURIER_ESTIMATORS else args.raw_window)
-    return run_cpp(args.executable, "preprocess",
-                   directory / f"train_{split}_raw.csv",
-                   directory / f"train_{split}.csv", size, args.raw_estimator,
-                   delay)
+    return preprocess_training_files(args.executable, directory, size,
+                                     args.raw_estimator, delay)
 
 
-def run_arm(name, args):
+def run_arm(name, args, output):
     arm = ARMS[name]
     source_bytes = (args.assets_root / arm.urdf).read_bytes()
     source_hash = hashlib.sha256(source_bytes).hexdigest()
     source = ET.fromstring(source_bytes)
     nominal, terminal, effort = extract_arm(source, arm, name)
-    directory = args.output / name
+    directory = output / name
     directory.mkdir()
     nominal_path = directory / "nominal.urdf"
     write_urdf(nominal, nominal_path)
@@ -265,14 +377,15 @@ def run_arm(name, args):
         drive_parameters = args.actuator_scale * np.column_stack(
             (0.04 * effort_fraction, 0.02 + 0.05 * effort_fraction))
         design_options.append("actuators")
+    motions = None
     if args.reference_plan_report is None:
         design = run_cpp(args.executable, "design", nominal_path, directory,
                          args.sample_count, args.design_evaluations,
                          args.training_period_s, args.holdout_period_s,
                          *design_options)
     else:
-        design = copy_arm_reference_plan(args, name, directory, arm.joints,
-                                         source_hash)
+        design, motions = copy_arm_reference_plan(args, name, directory,
+                                                  arm.joints, source_hash)
     result = {
         "urdf": arm.urdf,
         "urdf_sha256": source_hash,
@@ -284,6 +397,9 @@ def run_arm(name, args):
     }
     if args.design_only:
         return result
+
+    import mujoco
+    from simulation import ArmDynamics, inverse_dynamics, rollout
 
     center = args.payload_center_m
     rotation = None
@@ -300,10 +416,11 @@ def run_arm(name, args):
                 rotation)
     write_urdf(truth, truth_path)
 
-    motions = {
-        split: read_motion(directory / f"{split}_states.csv", arm.joints)
-        for split in ("baseline", "optimized", "holdout")
-    }
+    if motions is None:
+        motions = {
+            split: read_motion(directory / f"{split}_states.csv", arm.joints)
+            for split in ("baseline", "optimized", "holdout")
+        }
     plant = ArmDynamics.from_urdf(truth_path, arm.joints, drive_parameters)
     if drive_parameters is not None:
         result["actuators"] = {
@@ -360,10 +477,9 @@ def run_arm(name, args):
         alignment = select_torque_alignment(args, directory, result)
         result["torque_alignment"] = alignment
         delay = alignment["delay_ms"]
-        for split in ("baseline", "optimized"):
-            processed[split] = preprocess_training_split(
-                args, directory, split, delay)
-            if delay == 0.0:
+        processed = preprocess_training(args, directory, delay)
+        if delay == 0.0:
+            for split in ("baseline", "optimized"):
                 estimated = read_motion(directory / f"train_{split}.csv",
                                         arm.joints)
                 processed[split].update(
@@ -437,6 +553,26 @@ def parse_jitter(value):
     return value if value == "auto" else float(value)
 
 
+def configure_native_threads(jobs):
+    if jobs == 2:
+        for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                    "MKL_NUM_THREADS"):
+            os.environ[key] = "1"
+
+
+def run_arms(robots, args, output):
+    if args.jobs == 1 or len(robots) == 1:
+        return {name: run_arm(name, args, output) for name in robots}
+
+    # Only independent design jobs reach here. Each writes its own arm directory.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = {
+            name: pool.submit(run_arm, name, args, output) for name in robots
+        }
+        return {name: future.result() for name, future in pending.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets-root",
@@ -508,6 +644,7 @@ def main():
         default=0.0,
         help="signed simulated offset of the training torque channel")
     add_torque_alignment_arguments(parser)
+    add_inertia_export_argument(parser)
     parser.add_argument(
         "--encoder-noise-rad",
         type=float,
@@ -590,7 +727,17 @@ def main():
         "--huber-auto",
         action="store_true",
         help="calibrate Huber threshold from training residuals")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="maximum concurrent arm designs with --design-only (default: 1)")
     args = parser.parse_args()
+    validate_delay_search_options(parser, args)
+    if args.jobs == 2 and not args.design_only:
+        parser.error("--jobs 2 requires --design-only")
+    configure_native_threads(args.jobs)
     try:
         args.reference_plan_report = configure_reference_plan(args)
     except (OSError, ValueError) as error:
@@ -670,6 +817,8 @@ def main():
     args.executable = args.executable.resolve()
     if args.estimate_payload and args.design_only:
         parser.error("--estimate-payload requires simulated torque")
+    if args.principal_inertias and not args.estimate_arm:
+        parser.error("--principal-inertias requires --estimate-arm")
     if args.estimate_arm and args.design_only:
         parser.error("--estimate-arm requires simulated torque")
     robots = ARMS if args.robot == "both" else (args.robot,)
@@ -687,11 +836,10 @@ def main():
                     f"cannot find {ARMS[name].urdf} in {args.assets_root}")
         if not args.executable.is_file():
             raise ValueError(f"cannot find executable {args.executable}")
-        args.output.mkdir(parents=True, exist_ok=False)
         plan_path = str(
             args.reference_plan) if args.reference_plan is not None else None
         report = {
-            "mujoco_version": mujoco.__version__,
+            "mujoco_version": mujoco_version(args.design_only),
             "numpy_version": np.__version__,
             "acquisition": args.acquisition,
             "replay": args.replay,
@@ -725,20 +873,21 @@ def main():
             "outlier_probability": OUTLIER_PROBABILITY,
             "huber_delta_nm": None if args.huber_auto else args.huber_delta_nm,
             "huber_auto": args.huber_auto,
-            "robots": {
-                name: run_arm(name, args) for name in robots
-            },
         }
-        report_path = args.output / "report.json"
-        report_path.write_text(json.dumps(report, indent=2, allow_nan=False) +
-                               "\n",
-                               encoding="utf-8")
+        if args.principal_inertias:
+            report["principal_inertias"] = True
+        prefix = ".arm-design-" if args.design_only else None
+        with output_directory(args.output, staging_prefix=prefix) as directory:
+            report["robots"] = run_arms(robots, args, directory)
+            (directory / "report.json").write_text(
+                json.dumps(report, indent=2, allow_nan=False) + "\n",
+                encoding="utf-8")
     except (OSError, KeyError, ET.ParseError, ValueError) as error:
         print(f"arm experiment: {error}", file=sys.stderr)
         return 1
     if args.summary:
         print_summary(report)
-    print(report_path)
+    print(args.output / "report.json")
     return 0
 
 

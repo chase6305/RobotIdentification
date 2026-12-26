@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -626,6 +627,69 @@ void TestFinalWriteFailure() {
 }
 #endif
 
+void TestGeneratedCsv() {
+    using namespace robot_identification;
+    Fixture fixture;
+    const HarmonicTrajectory trajectory(Eigen::Vector2d(.1, .2), Eigen::Matrix2d::Identity(),
+                                        Eigen::Matrix2d::Constant(-.5), .3);
+    const std::vector<std::string> names{"joint2", "joint1"};
+    const auto contents = [&] {
+        std::ifstream input(fixture.path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    for (std::size_t count : {2, 401, 4097}) {
+        Dataset dataset{names, {}};
+        for (std::size_t i = 0; i < count; ++i) {
+            const double time = trajectory.period_seconds() * i / (count - 1);
+            const auto motion = trajectory.Evaluate(time);
+            dataset.samples.push_back(
+                {time, motion.position, motion.velocity, motion.acceleration, Eigen::Vector2d::Zero()});
+        }
+        WriteDatasetCsv(dataset, fixture.path);
+        const auto expected = contents();
+        WriteGeneratedDatasetCsv(
+            names, count, [&](std::size_t i, Sample& row) { row = dataset.samples.at(i); }, fixture.path);
+        if (contents() != expected) throw std::runtime_error("streamed trajectory changed CSV output");
+    }
+    fixture.Write("untouched");
+    const auto reject = [&](const std::vector<std::string>& joints, std::size_t count,
+                            const std::function<void(std::size_t, Sample&)>& generate) {
+        try {
+            WriteGeneratedDatasetCsv(joints, count, generate, fixture.path);
+        } catch (const std::invalid_argument&) {
+            if (contents() == "untouched") return;
+        }
+        throw std::runtime_error("invalid generator metadata did not preserve the existing file");
+    };
+    const auto unexpected = [](std::size_t, Sample&) { throw std::runtime_error("unexpected callback"); };
+    reject(names, 3, {});
+    reject(names, 0, unexpected);
+    reject({}, 3, unexpected);
+    reject({"joint", "joint"}, 3, unexpected);
+    reject({"", "two"}, 3, unexpected);
+    reject({"bad,name", "two"}, 3, unexpected);
+
+    for (int fault : {0, 1, 2}) {
+        std::size_t calls = 0;
+        const auto generate = [&](std::size_t i, Sample& row) {
+            ++calls;
+            row.time_seconds = static_cast<double>(i);
+            row.position = row.velocity = row.acceleration = row.torque = Eigen::Vector2d::Zero();
+            if (i == 4096) {
+                if (fault == 0) row.time_seconds -= 1.;
+                if (fault == 1) row.position.resize(1);
+                if (fault == 2) row.torque[0] = std::numeric_limits<double>::quiet_NaN();
+            }
+        };
+        try {
+            WriteGeneratedDatasetCsv(names, 5000, generate, fixture.path);
+        } catch (const std::invalid_argument& error) {
+            if (calls == 4097 && std::string(error.what()).find("4096") != std::string::npos) continue;
+        }
+        throw std::runtime_error("generated CSV did not stop at the first invalid sample");
+    }
+}
+
 void TestLargeRawStorageBoundaries() {
     const Fixture fixture;
     for (const auto dimensions : {std::make_pair(14, 10003), std::make_pair(257, 1029)}) {
@@ -672,6 +736,7 @@ void TestLargeRawStorageBoundaries() {
 }  // namespace
 
 int main() {
+    TestGeneratedCsv();
     TestLargeRawStorageBoundaries();
     TestHeaderNamesBeforeRows();
     TestLongHeaders();

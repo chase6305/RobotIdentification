@@ -74,6 +74,13 @@ invariants; processed imports retain final dataset validation. Raw imports need 
 and processed imports need at least one.
 The streaming `dataset_inspect` tool requires at least three samples in either format.
 
+`WriteGeneratedDatasetCsv` accepts joint names, a row count, a callback and an
+output path. The callback fills a reusable `Sample` for each zero-based index.
+Populate the timestamp and all four vectors on every call. The writer checks
+each row against the same rules as `Dataset::Validate` before writing it.
+A generator or I/O failure can leave a partial file. Use a staging directory
+when the output must appear only after the entire run succeeds.
+
 Raw imports use growing column chunks and release each consumed field while
 assembling owning outputs. Final storage still scales with sample/joint count.
 Both writers buffer numeric output in fixed 16 KiB scratch. Round-to-nearest
@@ -95,6 +102,20 @@ contracts; result status remains `candidate`.
 - `Solve` supports WLS, ridge and Huber IRLS and reuses call-local weighted
   matrices and SVD storage. Reported rank and conditioning describe measured
   data, including with ridge. Returned weights belong to the last completed solve.
+  When every Huber weight is unchanged, the next iterate reuses the current
+  solution and factorization. It still counts toward the iteration limit.
+- `SolveLeastSquaresAndHuber` returns both fits and the threshold used. It
+  counts the least-squares fit as the first IRLS iteration. The optional
+  threshold selector receives its residuals once, so a caller can estimate
+  the Huber threshold without repeating the first decomposition.
+- `SolveWithQrReduction` is an opt-in variant for tall, unregularized problems.
+  It applies Householder reflectors to each weighted observation vector and
+  computes the SVD of the square triangular factor. This avoids forming the
+  tall matrix of left singular vectors. Residuals, Huber weights and degrees
+  of freedom still use the original observations. Rounding may affect rank
+  near a threshold or change the IRLS stopping iteration. Ridge fits,
+  problems with at least as many columns as rows, and iterations where
+  a reflector could overflow on extreme observations use the usual SVD.
 - Covariance uses the solve's retained singular directions, including augmented
   ridge rows. Ridge solves release the augmented decomposition workspace before
   final measured-data diagnostics, keeping only the covariance directions and

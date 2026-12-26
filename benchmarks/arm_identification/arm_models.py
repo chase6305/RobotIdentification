@@ -1,46 +1,14 @@
 """Extract and export the mesh-free arm models used by the benchmark."""
 
 import copy
-from dataclasses import dataclass
 import math
 import xml.etree.ElementTree as ET
 
-import mujoco
 import numpy as np
 
 from capture_io import read_motion
-from simulation import (ArmDynamics, configure_integrator, inverse_dynamics,
-                        replay_windows, save_contact_free_mjcf)
+from reference_plan import ARMS, Arm
 
-
-@dataclass(frozen=True)
-class Arm:
-    urdf: str
-    base: str
-    joints: tuple[str, ...]
-    flange_joint: str
-    flange_z_sign: int
-    fixed_joints: tuple[str, ...] = ()
-
-
-ARMS = {
-    "pm01":
-        Arm("Engineai_PM01/urdf/robot.urdf",
-            "LINK_TORSO_YAW",
-            ("J13_SHOULDER_PITCH_L", "J14_SHOULDER_ROLL_L",
-             "J15_SHOULDER_YAW_L", "J16_ELBOW_PITCH_L", "J17_ELBOW_YAW_L"),
-            flange_joint="J_FIXED_ELBOW_END_L",
-            flange_z_sign=-1,
-            fixed_joints=("J_FIXED_ELBOW_END_L",)),
-    "openarm":
-        Arm("OpenArm/left_arm.urdf",
-            "left_arm_base",
-            ("SHOULDER_PITCH_L_J1", "SHOULDER_ROLL_L_J2", "ELBOW_PITCH_L_J3",
-             "ELBOW_YAW_L_J4", "WRIST_PITCH_L_J5", "WRIST_YAW_L_J6",
-             "WRIST_ROLL_L_J7"),
-            flange_joint="LEFT_HAND_CONNECTOR",
-            flange_z_sign=1),
-}
 PAYLOAD_SIZE_METERS = (0.06, 0.05, 0.04)
 
 
@@ -102,6 +70,8 @@ def extract_arm(source, arm, name):
 
 def flange_box_pose(source, arm, terminal, depth):
     """Place one box face on the flange and return the pose in the terminal link."""
+    import mujoco
+
     name = arm.flange_joint
     joint = _required(source, f"joint[@name='{name}']", "source URDF")
     parent = _required(joint, "parent", name).get("link")
@@ -181,10 +151,19 @@ def export_mujoco_model(urdf,
                         holdout,
                         dense_holdout,
                         candidate,
-                        effort=None):
+                        effort=None,
+                        *,
+                        principal_inertias=False):
+    import mujoco
+    from simulation import (ArmDynamics, configure_integrator, inverse_dynamics,
+                            save_contact_free_mjcf)
+
     binary = urdf.with_suffix(".mjb")
     text = urdf.with_suffix(".xml")
-    model = ArmDynamics.from_urdf(urdf, joints, drive)
+    model = ArmDynamics.from_urdf(urdf,
+                                  joints,
+                                  drive,
+                                  principal_inertias=principal_inertias)
     if dense_holdout is not None:
         configure_integrator(model.model,
                              dense_holdout[1, 0] - dense_holdout[0, 0])
@@ -248,8 +227,14 @@ def payload_reference_errors(fit, truth_path):
     return errors
 
 
-def export_identified_arm(fit, nominal, directory, joints, holdout,
-                          dense_holdout):
+def export_identified_arm(fit,
+                          nominal,
+                          directory,
+                          joints,
+                          holdout,
+                          windows,
+                          *,
+                          principal_inertias=False):
     candidate = fit["physical_arm_fit"]
     estimated = copy.deepcopy(nominal)
     links = {link.attrib["name"]: link for link in estimated.findall("link")}
@@ -279,21 +264,36 @@ def export_identified_arm(fit, nominal, directory, joints, holdout,
     drive = drive.reshape(dof, 2) if drive.size else None
     urdf = directory / "identified_arm.urdf"
     write_urdf(estimated, urdf)
-    reloaded, predicted = export_mujoco_model(urdf, joints, drive, holdout,
-                                              dense_holdout, candidate)
     native = read_motion(directory / "holdout_predicted_physical_arm.csv",
                          joints)[:, -dof:]
-    candidate["reloaded_mujoco_holdout_rmse_nm"] = float(
-        np.sqrt(np.mean((predicted - holdout[:, -dof:])**2)))
-    candidate["reloaded_max_difference_nm"] = float(
-        np.max(np.abs(predicted - native)))
-    if candidate["reloaded_max_difference_nm"] > 1e-7:
+    attempts = (True,) if principal_inertias else (False, True)
+    for use_principal in attempts:
+        reloaded, predicted = export_mujoco_model(
+            urdf,
+            joints,
+            drive,
+            holdout,
+            windows[0] if windows else None,
+            candidate,
+            principal_inertias=use_principal)
+        difference = float(np.max(np.abs(predicted - native)))
+        if difference <= 1e-7:
+            break
+        # MuJoCo's URDF diagonalization can lose precision for a full
+        # inertia. Retry the same tensor in principal coordinates, keeping
+        # the original torque and replay tolerances.
+        if not use_principal:
+            candidate["urdf_import_max_difference_nm"] = difference
+    else:
         raise ValueError(
             "exported arm disagrees with the native holdout prediction")
-    if dense_holdout is not None:
+    candidate["reloaded_mujoco_holdout_rmse_nm"] = float(
+        np.sqrt(np.mean((predicted - holdout[:, -dof:])**2)))
+    candidate["reloaded_max_difference_nm"] = difference
+    if windows is not None:
         native_replay = fit["replay"]["physical_arm"]
-        replay = replay_windows(reloaded, dense_holdout,
-                                native_replay["windows"],
+        from simulation import replay_windows
+        replay = replay_windows(reloaded, windows,
                                 native_replay["window_seconds"])
         candidate["reloaded_mujoco_replay"] = replay
         if replay["complete_windows"] != native_replay["complete_windows"]:

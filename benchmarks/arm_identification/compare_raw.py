@@ -7,8 +7,9 @@ from pathlib import Path
 import sys
 import tempfile
 
-from capture_io import read_motion
-from run_experiment import differentiation_metrics, run_cpp
+from capture_io import known_drive_parameters, read_motion
+from run_experiment import (differentiation_metrics, preprocess_training_files,
+                            run_cpp)
 
 ESTIMATOR_SIZES = {
     "moving-average": (1, 3, 5, 7, 9, 13, 17),
@@ -25,28 +26,23 @@ def compare_arm(executable, case, report, name, source, estimator_sizes):
         split: read_motion(directory / f"train_{split}.csv", joints)
         for split in splits
     }
-    actuators = source.get("actuators", {})
-    drive_options = [
-        actuators[joint][field]
-        for joint in joints
-        for field in ("armature_kg_m2", "viscous_nm_s_per_rad")
-    ] if actuators else []
+    drive = known_drive_parameters(source)
+    drive_options = drive.ravel().tolist() if drive is not None else []
     huber = "auto" if report.get("huber_auto",
                                  False) else report["huber_delta_nm"]
     with tempfile.TemporaryDirectory() as temporary:
         replay = Path(temporary)
         for filename in ("nominal.urdf", "truth.urdf", "calibration.csv",
-                         "holdout.csv"):
+                         "holdout.csv", "train_baseline_raw.csv",
+                         "train_optimized_raw.csv"):
             (replay / filename).symlink_to(
                 (directory / filename).resolve(strict=True))
         for method, lengths in estimator_sizes.items():
             for length in lengths:
                 errors = {}
+                preprocess_training_files(executable, replay, length, method)
                 for split in splits:
-                    raw = directory / f"train_{split}_raw.csv"
                     processed = replay / f"train_{split}.csv"
-                    run_cpp(executable, "preprocess", raw, processed, length,
-                            method)
                     errors[split] = differentiation_metrics(
                         read_motion(processed, joints), measured[split],
                         len(joints))

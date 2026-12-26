@@ -45,18 +45,25 @@ jobs:
             ./scripts/run_arm_identification.sh --assets-root build/HumanoidAssets "$@"
           }
           run_experiment --output build/arms-clean --torque-noise-nm 0 --outlier-nm 0
+          cmake --build build/arm-identification/benchmark --target delay_acceptance_test --parallel 1
+          build/arm-identification/benchmark/delay_acceptance_test
           for seed in 20261124 11 29 47 71; do
             run_experiment --output "build/arms-noisy-$seed" --seed "$seed"
           done
           python benchmarks/arm_identification/check_experiment.py build/arms-clean/report.json build/arms-noisy-*/report.json
-          ./scripts/run_arm_identification.sh --refit build/arms-noisy-11 \
-            --repeat-capture build/arms-noisy-29 --repeat-capture build/arms-noisy-47 \
-            --repeat-capture build/arms-noisy-71 --raw-estimator periodic-fourier \
-            --estimate-payload --output build/arms-repeat-median
+          refit_repeats() {
+            ./scripts/run_arm_identification.sh --refit build/arms-noisy-11 \
+              --repeat-capture build/arms-noisy-29 --repeat-capture build/arms-noisy-47 \
+              --repeat-capture build/arms-noisy-71 --raw-estimator periodic-fourier \
+              --estimate-payload "$@"
+          }
+          refit_repeats --output build/arms-repeat-median
+          refit_repeats --jobs 2 --output build/arms-repeat-parallel
+          diff -qr build/arms-repeat-median build/arms-repeat-parallel
           reject_repeat() {
             local expected="$1"
             shift
-            if ./scripts/run_arm_identification.sh --refit "$1" --repeat-capture "$2" \
+            if ./scripts/run_arm_identification.sh --refit "$1" --repeat-capture "$2" --jobs 2 \
                 --output build/arms-repeat-invalid >build/arms-repeat-invalid.log 2>&1; then
               return 1
             fi
@@ -74,6 +81,7 @@ jobs:
           reject_repeat "$raw_csv at data row 300." build/arms-noisy-11 build/repeat-bad-csv
           ./scripts/run_arm_identification.sh --refit build/arms-repeat-median \
             --no-estimate-payload --output build/arms-repeat-refit
+          build/arm-identification/venv/bin/python -m unittest discover -s benchmarks/arm_identification
           build/arm-identification/venv/bin/python benchmarks/arm_identification/check_repeat_capture.py \
             build/arms-repeat-median build/arms-repeat-refit \
             build/arms-noisy-11 build/arms-noisy-29 build/arms-noisy-47 build/arms-noisy-71
@@ -95,8 +103,19 @@ jobs:
           run_experiment --acquisition rollout --actuator-scale 1 --fit-input raw --raw-estimator periodic-fourier \
             --estimate-arm --replay --timestamp-jitter-ms 2 --huber-auto --torque-noise-nm 0.20 --encoder-noise-rad 0.0008 \
             --output build/arms-physical-high-noise
-          run_experiment --design-only --sample-count 161 --design-evaluations 120 \
-            --training-period-s 3.5 --holdout-period-s 5.5 --output build/arms-points
+          design_points() {
+            run_experiment --design-only --sample-count 161 --design-evaluations 120 \
+              --training-period-s 3.5 --holdout-period-s 5.5 "$@"
+          }
+          design_points --output build/arms-points
+          cp -r build/arms-points build/bad-plan
+          sed -i '2s/^[^,]*/-1/' build/bad-plan/openarm/optimized_states.csv
+          if run_experiment --design-only --jobs 2 --reference-plan build/bad-plan --output build/points-parallel; then
+            exit 1
+          fi
+          test ! -e build/points-parallel
+          design_points --jobs 2 --output build/points-parallel
+          diff -qr build/arms-points build/points-parallel
           run_experiment --acquisition rollout --actuator-scale 1 --sample-count 1001 --training-period-s 4 --holdout-period-s 5.5 \
             --capture-dropout 0.12 --encoder-resolution-rad 0.0001 --fit-input raw \
             --raw-estimator periodic-fourier --timestamp-jitter-ms auto --output build/arms-imperfect-capture
@@ -110,10 +129,82 @@ jobs:
             --align-torque-ms 8.3 --output build/arms-delay-aligned
           ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque \
             --search-torque-delay-ms 20 --output build/arms-delay-searched
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --jobs 2 \
+            --search-torque-delay-ms 20 --output build/arms-delay-both
+          diff -qr build/arms-delay-searched build/arms-delay-both
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --jobs 2 \
+            --search-torque-delay-ms 20 --delay-solver qr-svd --output build/arms-delay-qr
+          ./scripts/run_arm_identification.sh --refit build/arms-delayed-torque --robot openarm --jobs 2 \
+            --search-torque-delay-ms 20 --output build/arms-delay-parallel
+          diff -qr build/arms-delay-searched/openarm build/arms-delay-parallel/openarm
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          def arms(run):
+              return json.loads(Path(f"build/arms-delay-{run}/report.json").read_text())["robots"]
+          searched = arms("searched")
+          assert searched["openarm"] == arms("parallel")["openarm"]
+          qr = arms("qr")
+          for name, arm in searched.items():
+              timing = qr[name]["torque_alignment"]
+              assert timing["solver"] == "qr-svd"
+              assert abs(timing["delay_ms"] - arm["torque_alignment"]["delay_ms"]) < 1e-6
+              assert timing["tested_delays"] == arm["torque_alignment"]["tested_delays"]
+              fit = qr[name]["fit"]["physical_arm_fit"]
+              assert abs(fit["holdout_rmse_nm"] - arm["fit"]["physical_arm_fit"]["holdout_rmse_nm"]) < 1e-6
+              assert fit["reloaded_mujoco_replay"]["complete_windows"] == 16
+          PYCODE
           ./scripts/run_arm_identification.sh --refit build/arms-drive-raw \
             --search-torque-delay-ms 20 --output build/arms-delay-synchronous
           python benchmarks/arm_identification/check_delay.py build/arms-delayed-torque build/arms-delay-aligned \
             build/arms-delay-searched build/arms-delay-synchronous
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot openarm --seed 83 --torque-delay-ms -6.25 --search-torque-delay-ms 20 \
+            --output build/arms-small-shift
+          ./scripts/run_arm_identification.sh --refit build/arms-small-shift --jobs 2 \
+            --search-torque-delay-ms 20 --delay-acceptance paired --delay-solver qr-svd \
+            --output build/arms-small-paired
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot pm01 --seed 47 --search-torque-delay-ms 20 --delay-acceptance paired \
+            --output build/arms-paired-sync
+          ./scripts/run_arm_identification.sh --demo --assets-root build/HumanoidAssets \
+            --robot openarm --seed 379 --torque-delay-ms 3.4 --search-torque-delay-ms 20 \
+            --delay-acceptance crossfit --output build/arms-small-crossfit
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 \
+            --search-torque-delay-ms 20 --delay-acceptance crossfit --delay-solver qr-svd \
+            --output build/arms-sync-crossfit
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          def robot(run, name):
+              return json.loads(Path(f"build/arms-{run}/report.json").read_text())["robots"][name]
+          original = robot("small-shift", "openarm")
+          assert original["torque_alignment"]["delay_ms"] == 0
+          paired = robot("small-paired", "openarm")
+          timing = paired["torque_alignment"]
+          assert timing["acceptance"] == "paired" and timing["blocks_per_trajectory"] == 32
+          assert abs(timing["delay_ms"] + 6.25) < 2.1
+          gain = timing["zero_delay_huber_loss"] - timing["best_trial_huber_loss"]
+          assert 0.005 <= gain / timing["zero_delay_huber_loss"] < 0.02
+          assert gain > 3 * timing["loss_reduction_standard_error"]
+          assert min(timing["baseline_loss_reduction"], timing["optimized_loss_reduction"]) > 0
+          assert (paired["fit"]["physical_arm_fit"]["holdout_rmse_nm"] <
+                  original["fit"]["physical_arm_fit"]["holdout_rmse_nm"])
+          sync = robot("paired-sync", "pm01")["torque_alignment"]
+          assert sync["delay_ms"] == 0 and sync["best_trial_delay_ms"] != 0
+          assert sync["baseline_loss_reduction"] < 0 < sync["optimized_loss_reduction"]
+          cross = robot("small-crossfit", "openarm")["torque_alignment"]
+          assert cross["acceptance"] == "crossfit" and cross["folds"] == 2
+          assert cross["max_iterations_per_fold"] == 3 and cross["minimum_relative_improvement"] == 0
+          assert abs(cross["delay_ms"] - 3.4) < 0.6
+          gain = cross["zero_delay_huber_loss"] - cross["best_trial_huber_loss"]
+          assert 0 < gain / cross["zero_delay_huber_loss"] < 0.005
+          assert gain > 3 * cross["loss_reduction_standard_error"]
+          assert min(cross["baseline_loss_reduction"], cross["optimized_loss_reduction"]) > 0
+          for name in ("openarm", "pm01"):
+              sync = robot("sync-crossfit", name)["torque_alignment"]
+              assert sync["delay_ms"] == 0 and sync["solver"] == "qr-svd"
+          PYCODE
           run_experiment --acquisition rollout --actuator-scale 1 --fit-input raw --replay --estimate-arm \
             --raw-estimator periodic-fourier --raw-harmonics 14 --sample-count 801 --training-period-s 5.5 \
             --torque-delay-ms 8.3 --torque-noise-nm 0 --outlier-nm 0 --encoder-noise-rad 0 \
@@ -131,7 +222,7 @@ jobs:
           build/arm-identification/venv/bin/python benchmarks/arm_identification/check_raw_preprocessing.py \
             build/arm-identification/benchmark/arm_identification build/arms-rollout-raw/report.json \
             build/arms-encoder-spikes/report.json build/arms-encoder-robust/report.json
-          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_points.py build/arms-points
+          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_points.py build/arms-points --sample-count 161 --robot both
           run_experiment --reference-plan build/arms-points --acquisition rollout --fit-input raw \
             --raw-estimator periodic-fourier --output build/arms-planned-capture
           for arm in pm01 openarm; do
@@ -146,20 +237,50 @@ jobs:
           python benchmarks/arm_identification/check_physical_arm.py \
             build/arms-drive-clean build/arms-drive-raw build/arms-physical-high-noise
           if ./scripts/run_arm_identification.sh --refit build/arms-drive-raw \
-              --raw-estimator local-cubic --raw-window 2 --output build/arms-refit; then
+              --jobs 2 --raw-estimator local-cubic --raw-window 2 --output build/arms-refit; then
             exit 1
           fi
           test ! -e build/arms-refit
-          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --output build/arms-refit
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 --output build/arms-refit
           for arm in pm01 openarm; do
             cmp "build/arms-drive-raw/$arm/train_optimized_raw.csv" "build/arms-refit/$arm/train_optimized_raw.csv"
             cmp "build/arms-drive-raw/$arm/holdout_predicted_physical_arm.csv" \
               "build/arms-refit/$arm/holdout_predicted_physical_arm.csv"
           done
+          ./scripts/run_arm_identification.sh --refit build/arms-drive-raw --jobs 2 \
+            --principal-inertias --output build/arms-principal
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          original = Path("build/arms-drive-raw")
+          precise = Path("build/arms-principal")
+          report = json.loads((precise / "report.json").read_text())
+          assert report["principal_inertias"]
+          for name in ("pm01", "openarm"):
+              fit = report["robots"][name]["fit"]["physical_arm_fit"]
+              assert fit["reloaded_max_difference_nm"] < 1e-10
+              assert "urdf_import_max_difference_nm" not in fit
+              for filename in ("identified_arm.urdf", "holdout_predicted_physical_arm.csv"):
+                  assert (original / name / filename).read_bytes() == (precise / name / filename).read_bytes()
+          PYCODE
           build/arm-identification/venv/bin/python benchmarks/arm_identification/compare_raw.py \
             --executable build/arm-identification/benchmark/arm_identification \
             --output build/arm-window-comparison.csv build/arms-rollout-noisy-11
           test "$(wc -l < build/arm-window-comparison.csv)" -eq 37
+      - name: Verify gravity compensation and payload changes
+        run: build/arm-identification/venv/bin/python benchmarks/arm_identification/check_gravity.py build/arms-drive-raw
+      - name: Check Pinocchio feedforward and moving load switches
+        run: |
+          cmake --build build/arm-identification/benchmark --target arm_feedforward --parallel 1
+          build/arm-identification/venv/bin/python benchmarks/arm_identification/check_tracking.py \
+            build/arms-drive-raw build/arm-identification/benchmark/arm_feedforward
+      - name: Cross-check the exported arm models with independent URDF readers
+        run: |
+          python -m venv build/arm-engines
+          build/arm-engines/bin/python -m pip install --only-binary=:all: \
+            -r benchmarks/arm_identification/requirements-dynamics.txt
+          build/arm-engines/bin/python benchmarks/arm_identification/check_dynamics.py \
+            build/arms-drive-raw --engine all --output build/arm-dynamics.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -167,6 +288,7 @@ jobs:
           path: |
             build/arms-*/report.json
             build/arm-window-comparison.csv
+            build/arm-dynamics.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:

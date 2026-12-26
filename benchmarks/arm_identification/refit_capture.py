@@ -1,23 +1,29 @@
 """Refit a saved MuJoCo capture from its recorded encoder and torque CSVs."""
 
 import argparse
-from contextlib import suppress
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
+
+# The refit CLI only needs dynamics, including when it exports a model.
+if __name__ == "__main__":
+    os.environ.setdefault("MUJOCO_GL", "disable")
 
 import mujoco
 import numpy as np
 
 from arm_models import ARMS
-from capture_io import read_motion, write_median_raw
-from run_experiment import (RAW_ESTIMATORS, add_torque_alignment_arguments,
-                            differentiation_metrics, fit_captured_arm,
-                            preprocess_training_split, print_summary,
-                            select_torque_alignment)
+from capture_io import output_directory, read_motion, write_median_raw
+from run_experiment import (NativeUsageError, RAW_ESTIMATORS,
+                            add_inertia_export_argument,
+                            add_torque_alignment_arguments,
+                            configure_native_threads, differentiation_metrics,
+                            export_arm_fit, fit_native_arm, preprocess_training,
+                            print_summary, select_torque_alignment,
+                            validate_delay_search_options)
 
 _ARM_MODEL_FILES = ("nominal.urdf", "truth.urdf")
 _TRAINING_SPLITS = ("baseline", "optimized")
@@ -75,11 +81,10 @@ def collect_capture_dirs(primary_dir, repeat_paths, primary_report, arm_names):
     return capture_dirs
 
 
-def refit_arm(args, source_report, arm_name, output, capture_dirs):
+def stage_arm(source_report, arm_name, output, capture_dirs):
     arm_dirs = [capture_dir / arm_name for capture_dir in capture_dirs]
     primary_arm_dir = arm_dirs[0]
     arm_metadata = source_report["robots"][arm_name]
-    arm_report = dict(arm_metadata)
     output_dir = output / arm_name
     output_dir.mkdir()
 
@@ -101,28 +106,84 @@ def refit_arm(args, source_report, arm_name, output, capture_dirs):
     for filename in holdout_files:
         read_motion(output_dir / filename, joints, max_rows=3)
 
-    arm_report.setdefault(
-        "torque_alignment",
-        {"delay_ms": source_report.get("align_torque_ms", 0.0)})
-    alignment = select_torque_alignment(args, output_dir, arm_report)
+
+def fit_training(args, source_report, arm_name, output, primary, alignment):
+    arm_report = dict(source_report["robots"][arm_name])
+    output_dir = output / arm_name
+    joints = arm_report["joint_names"]
+    if alignment is None:
+        arm_report.setdefault(
+            "torque_alignment",
+            {"delay_ms": source_report.get("align_torque_ms", 0.0)})
+        alignment = select_torque_alignment(args, output_dir, arm_report)
     arm_report["torque_alignment"] = alignment
     delay_ms = alignment["delay_ms"]
 
-    preprocessing = {}
-    for split in _TRAINING_SPLITS:
-        split_metrics = preprocess_training_split(args, output_dir, split,
-                                                  delay_ms)
-        if source_report["fit_input"] == "simulator" and delay_ms == 0.0:
+    preprocessing = preprocess_training(args, output_dir, delay_ms)
+    if source_report["fit_input"] == "simulator" and delay_ms == 0.0:
+        for split in _TRAINING_SPLITS:
             filename = f"train_{split}.csv"
-            measured = read_motion(primary_arm_dir / filename, joints)
-            estimated = read_motion(output_dir / filename, joints)
-            split_metrics.update(
-                differentiation_metrics(estimated, measured, len(joints)))
-        preprocessing[split] = split_metrics
+            preprocessing[split].update(
+                differentiation_metrics(
+                    read_motion(output_dir / filename, joints),
+                    read_motion(primary / arm_name / filename, joints),
+                    len(joints)))
 
     arm_report["preprocessing"] = preprocessing
-    arm_report["fit"] = fit_captured_arm(args, output_dir, arm_metadata)
-    return arm_report
+    arm_report["fit"], drive = fit_native_arm(args, output_dir, arm_report)
+    return arm_report, drive
+
+
+def refit_arms(args, source_report, arm_names, output, capture_dirs):
+
+    search = args.search_torque_delay_ms is not None
+
+    def stage(name, parallel):
+        stage_arm(source_report, name, output, capture_dirs)
+        if search and parallel:
+            try:
+                return select_torque_alignment(args,
+                                               output / name,
+                                               source_report["robots"][name],
+                                               parallel=True)
+            except NativeUsageError:
+                # Older executables can still search serially in each worker.
+                pass
+        return None
+
+    def fit(name, alignment):
+        return fit_training(args, source_report, name, output, capture_dirs[0],
+                            alignment)
+
+    def finish(name, result):
+        arm_report, drive = result
+        export_arm_fit(args, output / name, arm_report, arm_report["fit"],
+                       drive)
+        return arm_report
+
+    robots = {}
+    if args.jobs == 1 or len(arm_names) == 1:
+        for name in arm_names:
+            alignment = stage(name, parallel=args.jobs == 2)
+            robots[name] = finish(name, fit(name, alignment))
+        return robots
+
+    # Stage CSVs and export MuJoCo models on the main thread. Each native
+    # fit owns a separate directory. Join all workers before staging cleanup.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        # Give both jobs to the larger search first. Its subsequent fit
+        # overlaps the smaller arm's serial search and fit.
+        order = sorted(arm_names,
+                       key=lambda name: len(ARMS[name].joints),
+                       reverse=True) if search else arm_names
+        pending = {}
+        for name in order:
+            alignment = stage(name, parallel=not pending)
+            pending[name] = pool.submit(fit, name, alignment)
+        for name, future in pending.items():
+            robots[name] = finish(name, future.result())
+    return {name: robots[name] for name in arm_names}
 
 
 def run(args):
@@ -142,25 +203,19 @@ def run(args):
                           ("estimate_arm", False), ("estimate_payload", False)):
         if getattr(args, name) is None:
             setattr(args, name, source_report.get(name, default))
+    if args.principal_inertias is None:
+        args.principal_inertias = args.estimate_arm and source_report.get(
+            "principal_inertias", False)
+    if args.principal_inertias and not args.estimate_arm:
+        raise ValueError("--principal-inertias requires --estimate-arm")
     if not args.huber_auto and args.huber_delta_nm is None:
         args.huber_auto = source_report.get("huber_auto", False)
         args.huber_delta_nm = source_report.get("huber_delta_nm", .06)
     args.executable = args.executable.resolve(strict=True)
 
-    # Reserve the final path before work. Publish both arms and the report together.
-    args.output.mkdir(parents=True, exist_ok=False)
-    try:
-        with tempfile.TemporaryDirectory(prefix=".arm-refit-",
-                                         dir=args.output.parent) as temporary:
-            staged = Path(temporary) / "capture"
-            staged.mkdir()
-            report = write_refit(args, source_report, arm_names, staged,
-                                 capture_dirs)
-            staged.rename(args.output)
-    except BaseException:
-        with suppress(OSError):
-            args.output.rmdir()
-        raise
+    with output_directory(args.output, staging_prefix=".arm-refit-") as staged:
+        report = write_refit(args, source_report, arm_names, staged,
+                             capture_dirs)
     if args.summary:
         print_summary(report)
     print(args.output / "report.json")
@@ -190,10 +245,12 @@ def write_refit(args, source_report, arm_names, output, capture_dirs):
         huber_delta_nm=None if args.huber_auto else args.huber_delta_nm,
         estimate_arm=args.estimate_arm,
         estimate_payload=args.estimate_payload)
-    report["robots"] = {
-        name: refit_arm(args, source_report, name, output, capture_dirs)
-        for name in arm_names
-    }
+    if args.principal_inertias:
+        report["principal_inertias"] = True
+    else:
+        report.pop("principal_inertias", None)
+    report["robots"] = refit_arms(args, source_report, arm_names, output,
+                                  capture_dirs)
     if len(capture_dirs) > 1:
         report["training_capture_aggregation"] = {
             "method": "median",
@@ -217,6 +274,12 @@ def main():
                         help="new refit directory")
     parser.add_argument("--robot", choices=("both", *ARMS), default="both")
     parser.add_argument(
+        "--jobs",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="concurrent arm fits or single-arm delay solves (default: 1)")
+    parser.add_argument(
         "--repeat-capture",
         type=Path,
         action="append",
@@ -226,6 +289,7 @@ def main():
     parser.add_argument("--raw-window", type=int)
     parser.add_argument("--raw-harmonics", type=int)
     add_torque_alignment_arguments(parser)
+    add_inertia_export_argument(parser)
     parser.add_argument("--estimate-arm", action=argparse.BooleanOptionalAction)
     parser.add_argument("--estimate-payload",
                         action=argparse.BooleanOptionalAction)
@@ -234,6 +298,8 @@ def main():
     huber.add_argument("--huber-auto", action="store_true")
     huber.add_argument("--huber-delta-nm", type=float)
     args = parser.parse_args()
+    validate_delay_search_options(parser, args)
+    configure_native_threads(args.jobs)
     try:
         args.capture = args.capture.resolve(strict=True)
         run(args)
